@@ -1,0 +1,73 @@
+import { z } from 'zod';
+import { one, type Db } from '../db/pool';
+import type { CatalogField } from './catalog';
+import { SYSTEM_KEYS } from './catalog';
+
+/*
+ * The listing / dashboard configuration of a form: columns (order, visibility), default sort, page size, layout, search
+ * fields, filters, summary cards and charts. The project default is set by members with dashboard_settings.manage; any
+ * member may keep personal preferences. Whatever a configuration names, a member only ever sees the fields their roles
+ * allow (columns they cannot view are left out, masked ones stay masked).
+ */
+const key = z.string().max(61);
+export const dashboardConfigSchema = z
+  .object({
+    columns: z.array(z.object({ key, visible: z.boolean().default(true), label: z.string().max(100).optional() }).strict()).max(60),
+    sort: z.object({ key, dir: z.enum(['ASC', 'DESC']) }).strict(),
+    pageSize: z.number().int().min(5).max(200),
+    layout: z.enum(['table', 'cards']),
+    searchFields: z.array(key).max(30),
+    filters: z.array(z.object({ key, type: z.enum(['option', 'text', 'range', 'date', 'status']) }).strict()).max(20),
+    cards: z.array(z.enum(['registered', 'not_started', 'in_progress', 'submitted', 'applications', 'target', 'remaining', 'achievement'])).max(8),
+    charts: z.array(z.object({ key, type: z.enum(['bar', 'pie']), title: z.string().max(100).optional() }).strict()).max(8),
+  })
+  .strict();
+export type DashboardConfig = z.infer<typeof dashboardConfigSchema>;
+
+const CHOICE = ['select', 'radio', 'checkboxes', 'multiselect', 'checkbox', 'rating'];
+
+export function defaultConfig(catalog: CatalogField[]): DashboardConfig {
+  const fields = catalog.filter((f) => f.current && f.listable && !['file', 'image', 'signature', 'repeater'].includes(f.type));
+  return {
+    columns: [
+      { key: '@number', visible: true },
+      ...fields.slice(0, 5).map((f) => ({ key: f.key, visible: true })),
+      { key: '@stage', visible: true },
+      { key: '@progress', visible: true },
+      { key: '@updated', visible: true },
+    ],
+    sort: { key: '@updated', dir: 'DESC' },
+    pageSize: 25,
+    layout: 'table',
+    searchFields: fields.filter((f) => ['text', 'email', 'phone'].includes(f.type)).map((f) => f.key).slice(0, 6),
+    filters: [{ key: '@stage', type: 'status' }, ...fields.filter((f) => CHOICE.includes(f.type)).slice(0, 4).map((f) => ({ key: f.key, type: 'option' as const }))],
+    cards: ['registered', 'not_started', 'in_progress', 'submitted', 'target', 'remaining', 'achievement'],
+    charts: fields.filter((f) => ['select', 'radio'].includes(f.type)).slice(0, 2).map((f) => ({ key: f.key, type: 'bar' as const })),
+  };
+}
+
+/* The configuration in force for a member: their own, else the project's, else the default. Unknown keys are dropped. */
+export async function configFor(db: Db, formId: string, userId: string, catalog: CatalogField[]): Promise<{ config: DashboardConfig; source: 'user' | 'project' | 'default' }> {
+  const own = await one<{ config: DashboardConfig }>(`SELECT config FROM dashboard_configurations WHERE form_id = $1 AND user_id = $2`, [formId, userId], db);
+  const project = own ? null : await one<{ config: DashboardConfig }>(`SELECT config FROM dashboard_configurations WHERE form_id = $1 AND user_id IS NULL`, [formId], db);
+  const raw = own?.config ?? project?.config ?? defaultConfig(catalog);
+  const parsed = dashboardConfigSchema.safeParse(raw);
+  const config = parsed.success ? parsed.data : defaultConfig(catalog);
+  const known = (k: string) => SYSTEM_KEYS.has(k) || catalog.some((f) => f.key === k);
+  return {
+    config: {
+      ...config,
+      columns: config.columns.filter((c) => known(c.key)),
+      searchFields: config.searchFields.filter(known),
+      filters: config.filters.filter((f) => known(f.key)),
+      charts: config.charts.filter((c) => known(c.key)),
+    },
+    source: own ? 'user' : project ? 'project' : 'default',
+  };
+}
+
+/* A configuration only names fields of the form. */
+export function unknownKeys(config: DashboardConfig, catalog: CatalogField[]): string[] {
+  const known = (k: string) => SYSTEM_KEYS.has(k) || catalog.some((f) => f.key === k);
+  return [...new Set([...config.columns.map((c) => c.key), ...config.searchFields, ...config.filters.map((f) => f.key), ...config.charts.map((c) => c.key), config.sort.key].filter((k) => !known(k)))];
+}

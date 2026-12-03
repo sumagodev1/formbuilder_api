@@ -1,0 +1,210 @@
+import type { Request } from 'express';
+import { one, rows, type Db } from '../db/pool';
+import { readToken, type SessionClaims } from '../lib/tokens';
+import { Access, type RoleGrant } from '../rbac/access';
+import { PERMISSION_KEYS } from '../rbac/permissions';
+import type { FieldLevel } from '../rbac/permissions';
+import { AppError } from './errors';
+
+/*
+ * Who is calling, checked against the database on every request. A signed token only names a session; the session row,
+ * the account, the membership, the project and the permissions are looked up each time, so revocation, deactivation and
+ * permission changes take effect for sessions that already exist.
+ */
+const SIGN_IN = 'Please sign in to continue.';
+
+export const bearer = (req: Request): string | null => {
+  const [scheme, value] = (req.header('authorization') ?? '').split(' ');
+  return scheme?.toLowerCase() === 'bearer' && value ? value : null;
+};
+
+export function claimsOf(req: Request, audience: 'platform' | 'staff' | 'candidate'): SessionClaims {
+  const token = bearer(req);
+  if (!token) throw AppError.unauthorized(SIGN_IN);
+  return readToken(audience, token);
+}
+
+/* --------------------------------------------------------------------------------------------------------- platform */
+
+export interface PlatformAdmin {
+  id: string;
+  email: string;
+  name: string;
+  sessionId: string;
+}
+
+export async function loadPlatformAdmin(db: Db, claims: SessionClaims): Promise<PlatformAdmin> {
+  const row = await one<{
+    id: string;
+    email: string;
+    name: string;
+    status: string;
+    live: boolean;
+  }>(
+    `SELECT a.id, a.email, a.name, a.status,
+            (s.revoked_at IS NULL AND s.expires_at > now()) AS live
+     FROM platform_sessions s JOIN platform_admins a ON a.id = s.admin_id
+     WHERE s.id = $1 AND s.admin_id = $2`,
+    [claims.sid, claims.sub],
+    db,
+  );
+  if (!row || !row.live || row.status !== 'ACTIVE') throw AppError.unauthorized(SIGN_IN);
+  return { id: row.id, email: row.email, name: row.name, sessionId: claims.sid };
+}
+
+/* ------------------------------------------------------------------------------------------------------------ staff */
+
+export interface StaffUser {
+  id: string;
+  email: string;
+  name: string;
+  sessionId: string;
+  mustChangePassword: boolean;
+  /* The session's active project (null until one is chosen). */
+  sessionProjectId: string | null;
+}
+
+export interface ProjectContext {
+  id: string;
+  code: string;
+  name: string;
+  slug: string;
+  timezone: string;
+  settings: Record<string, unknown>;
+}
+
+export interface StaffContext extends StaffUser {
+  project: ProjectContext;
+  membershipId: string;
+  access: Access;
+}
+
+export async function loadStaffUser(db: Db, claims: SessionClaims): Promise<StaffUser> {
+  const row = await one<{
+    id: string;
+    email: string;
+    name: string;
+    status: string;
+    must_change_password: boolean;
+    project_id: string | null;
+    live: boolean;
+  }>(
+    `SELECT u.id, u.email, u.name, u.status, u.must_change_password, s.project_id,
+            (s.revoked_at IS NULL AND s.expires_at > now()) AS live
+     FROM staff_sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.id = $1 AND s.user_id = $2`,
+    [claims.sid, claims.sub],
+    db,
+  );
+  if (!row || !row.live || row.status !== 'ACTIVE') throw AppError.unauthorized(SIGN_IN);
+  await db.query(`UPDATE staff_sessions SET last_seen_at = now() WHERE id = $1 AND last_seen_at < now() - interval '5 minutes'`, [
+    claims.sid,
+  ]);
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    sessionId: claims.sid,
+    mustChangePassword: row.must_change_password,
+    sessionProjectId: row.project_id,
+  };
+}
+
+/* A role's grants as the database has them now; the Project Administrator role has every permission of the catalogue. */
+export async function loadRoles(db: Db, membershipId: string): Promise<RoleGrant[]> {
+  const list = await rows<{
+    id: string;
+    name: string;
+    system_key: string | null;
+    field_access: Record<string, Record<string, FieldLevel>>;
+    record_scope: 'ALL' | 'ASSIGNED';
+    form_ids: string[] | null;
+    export_exclude: Record<string, string[]>;
+    perms: string[] | null;
+  }>(
+    `SELECT r.id, r.name, r.system_key, r.field_access, r.record_scope, r.form_ids, r.export_exclude,
+            array_remove(array_agg(rp.permission_key), NULL) AS perms
+     FROM membership_roles mr
+     JOIN roles r ON r.id = mr.role_id
+     LEFT JOIN role_permissions rp ON rp.role_id = r.id
+     WHERE mr.membership_id = $1
+     GROUP BY r.id`,
+    [membershipId],
+    db,
+  );
+  return list.map((r) => ({
+    id: r.id,
+    name: r.name,
+    systemKey: r.system_key,
+    permissions: r.system_key === 'project_admin' ? new Set(PERMISSION_KEYS) : new Set(r.perms ?? []),
+    fieldAccess: r.field_access ?? {},
+    recordScope: r.record_scope,
+    /* The Project Administrator role is never narrowed. */
+    formIds: r.system_key === 'project_admin' ? null : r.form_ids,
+    exportExclude: r.system_key === 'project_admin' ? {} : (r.export_exclude ?? {}),
+  }));
+}
+
+/*
+ * The staff context of a request in the session's project (inside the tenant transaction of that project): the session's
+ * project must be the token's, the membership and the project active, the project not expired.
+ */
+export async function loadStaffContext(db: Db, claims: SessionClaims, user: StaffUser): Promise<StaffContext> {
+  if (!claims.pid || user.sessionProjectId !== claims.pid)
+    throw AppError.unauthorized('Choose a project to continue.', 'PROJECT_REQUIRED');
+  const row = await one<{
+    membership_id: string;
+    m_status: string;
+    p_status: string;
+    expired: boolean;
+    code: string;
+    name: string;
+    slug: string;
+    timezone: string;
+    settings: Record<string, unknown>;
+  }>(
+    `SELECT m.id AS membership_id, m.status AS m_status, p.status AS p_status,
+            (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired, p.code, p.name, p.slug, p.timezone, p.settings
+     FROM project_memberships m JOIN projects p ON p.id = m.project_id
+     WHERE m.project_id = $1 AND m.user_id = $2`,
+    [claims.pid, user.id],
+    db,
+  );
+  if (!row || row.m_status !== 'ACTIVE')
+    throw AppError.forbidden('You no longer have access to this project.', 'MEMBERSHIP_INACTIVE');
+  if (row.p_status !== 'ACTIVE' || row.expired)
+    throw AppError.forbidden('This project is not active. Contact the platform administrator.', 'PROJECT_INACTIVE');
+  const roles = await loadRoles(db, row.membership_id);
+  return {
+    ...user,
+    project: { id: claims.pid, code: row.code, name: row.name, slug: row.slug, timezone: row.timezone, settings: row.settings },
+    membershipId: row.membership_id,
+    access: new Access(roles),
+  };
+}
+
+/* -------------------------------------------------------------------------------------------------------- candidate */
+
+export interface Candidate {
+  id: string;
+  projectId: string;
+  name: string | null;
+  email: string | null;
+  mobile: string | null;
+}
+
+/* The signed-in candidate of the given project (a token of another project is no candidate here). */
+export async function loadCandidate(db: Db, req: Request, projectId: string): Promise<Candidate | null> {
+  const token = bearer(req);
+  if (!token) return null;
+  const claims = readToken('candidate', token);
+  if (claims.pid !== projectId) throw AppError.unauthorized(SIGN_IN);
+  const row = await one<Candidate & { status: string; session_version: number }>(
+    `SELECT id, project_id AS "projectId", name, email, mobile, status, session_version
+     FROM candidates WHERE id = $1 AND project_id = $2`,
+    [claims.sub, projectId],
+    db,
+  );
+  if (!row || row.status !== 'ACTIVE' || row.session_version !== claims.sv) throw AppError.unauthorized(SIGN_IN);
+  return { id: row.id, projectId: row.projectId, name: row.name, email: row.email, mobile: row.mobile };
+}
