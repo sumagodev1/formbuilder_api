@@ -57,8 +57,9 @@ interface Loaded {
 async function load(db: Db, target: PublicTarget, lock = false): Promise<Loaded> {
   const form = await formById(db, target.formId, lock);
   const project = (await one<Loaded['project']>(
-    `SELECT id, name, slug, status, (expires_at IS NOT NULL AND expires_at <= now()) AS expired, settings, max_submissions, max_storage_mb, storage_bytes
-     FROM projects WHERE id = $1`,
+    `SELECT p.id, p.name, p.slug, p.status, (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired, p.settings,
+            coalesce(p.max_submissions, sp.max_submissions) AS max_submissions, coalesce(p.max_storage_mb, sp.max_storage_mb) AS max_storage_mb, p.storage_bytes
+     FROM projects p LEFT JOIN subscription_plans sp ON sp.id = p.plan_id WHERE p.id = $1`,
     [target.projectId],
     db,
   ))!;

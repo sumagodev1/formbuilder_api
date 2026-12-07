@@ -219,12 +219,19 @@ async function parentFor(db: Db, listId: string, parentItemId: string | null | u
   return parentItemId;
 }
 
+/* Where new items go: after the last one of a list that has been put in order, else 0 (ordered by label, as before). */
+async function nextSortOrder(db: Db, listId: string): Promise<number> {
+  const r = await one<{ n: number | null }>(`SELECT max(sort_order) AS n FROM master_items WHERE list_id = $1`, [listId], db);
+  return r?.n ? Math.min(r.n + 1, 100000) : 0;
+}
+
 const itemBody = z
   .object({
     code: codeSchema,
     label: text('Label', 200),
     parentItemId: uuid('Parent').nullable().optional(),
-    sortOrder: z.number().int().min(0).max(100000).default(0),
+    /* Left out: at the end of a list that has been put in order, else 0 (by label, as before). */
+    sortOrder: z.number().int().min(0).max(100000).optional(),
     isActive: z.boolean().default(true),
   })
   .strict();
@@ -236,7 +243,7 @@ api.post('/manage/masters/:id/items', { auth: 'staff', permission: 'masters.crea
     throw AppError.conflict('An item with this code exists in the list.');
   const r = await one<{ id: string }>(
     `INSERT INTO master_items (project_id, list_id, parent_item_id, code, label, sort_order, is_active) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-    [staff.project.id, params.id, parent, body.code, body.label, body.sortOrder, body.isActive],
+    [staff.project.id, params.id, parent, body.code, body.label, body.sortOrder ?? (await nextSortOrder(db, params.id)), body.isActive],
     db,
   );
   await audit(db, req, { projectId: staff.project.id, action: 'master.item_created', resource: 'master_item', resourceId: r!.id, actor: staffActor(staff), details: { listId: params.id, code: body.code } });
@@ -265,11 +272,12 @@ api.post(
     });
     if (errors.length) throw AppError.validation(errors.slice(0, 50));
     let added = 0;
+    const base = await nextSortOrder(db, params.id);
     for (const [i, it] of body.items.entries()) {
       const r = await db.query(
         `INSERT INTO master_items (project_id, list_id, parent_item_id, code, label, sort_order) VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (list_id, lower(code)) DO NOTHING`,
-        [staff.project.id, params.id, it.parentCode ? parents.get(it.parentCode.toLowerCase()) : null, it.code, it.label, i],
+        [staff.project.id, params.id, it.parentCode ? parents.get(it.parentCode.toLowerCase()) : null, it.code, it.label, base + i],
       );
       added += r.rowCount ?? 0;
     }
@@ -298,6 +306,32 @@ api.patch(
     if (!r.rowCount) throw AppError.notFound('Item not found');
     await audit(db, req, { projectId: staff.project.id, action: 'master.item_updated', resource: 'master_item', resourceId: params.itemId, actor: staffActor(staff), details: { changed: Object.keys(body), isActive: body.isActive } });
     return ok(null, 'Item saved');
+  },
+);
+
+/* Drag and drop: put an item just before or after another; the list is then numbered 1, 2, 3… in its new order. */
+api.post(
+  '/manage/masters/:id/items/:itemId/move',
+  {
+    auth: 'staff',
+    permission: 'masters.edit',
+    summary: 'Move an item before or after another (drag and drop)',
+    params: itemParams,
+    body: z.object({ targetId: uuid('Target'), place: z.enum(['before', 'after']) }).strict(),
+  },
+  async ({ db, staff, params, body, req }) => {
+    const ids = (await rows<{ id: string }>(`SELECT id FROM master_items WHERE list_id = $1 ORDER BY sort_order, label, id`, [params.id], db)).map((r) => r.id);
+    if (!ids.includes(params.itemId) || !ids.includes(body.targetId)) throw AppError.notFound('Item not found');
+    if (body.targetId !== params.itemId) {
+      ids.splice(ids.indexOf(params.itemId), 1);
+      ids.splice(ids.indexOf(body.targetId) + (body.place === 'after' ? 1 : 0), 0, params.itemId);
+      await db.query(
+        `UPDATE master_items m SET sort_order = o.n::int FROM unnest($2::uuid[]) WITH ORDINALITY AS o(id, n) WHERE m.id = o.id AND m.list_id = $1 AND m.sort_order <> o.n`,
+        [params.id, ids],
+      );
+      await audit(db, req, { projectId: staff.project.id, action: 'master.item_moved', resource: 'master_item', resourceId: params.itemId, actor: staffActor(staff), details: { listId: params.id, targetId: body.targetId, place: body.place } });
+    }
+    return ok(null, 'Order saved');
   },
 );
 

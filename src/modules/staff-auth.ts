@@ -11,6 +11,7 @@ import { hashOneTime, signToken } from '../lib/tokens';
 import { audit, staffActor } from '../services/audit';
 import { sendMail, systemMail } from '../services/mailer';
 import { PERMISSIONS } from '../rbac/permissions';
+import { LIMIT_COLUMNS, PLAN_JOIN, subscriptionOf } from '../subscriptions/plans';
 
 /*
  * The common login of every project administrator and staff member (/manage). One identity per e-mail; the session holds
@@ -178,6 +179,25 @@ async function tokenRow(db: Db, token: string, kind: 'INVITE' | 'RESET') {
 const tokenBody = z.string().min(20).max(200);
 const INVALID_LINK = 'This link is not valid or has expired. Ask for a new one.';
 
+/*
+ * An invitation link that was used and whose account is active now: it was accepted (the page refreshed, Back pressed, the
+ * e-mail opened again). The answer says so and grants nothing: no session, no second acceptance. A link replaced by a newer
+ * one while the account is still invited stays "not valid".
+ */
+async function inviteAccepted(token: string): Promise<boolean> {
+  const r = await withSystem((db) =>
+    one(
+      `SELECT 1 FROM user_tokens t JOIN users u ON u.id = t.user_id
+       WHERE t.token_hash = $1 AND t.kind = 'INVITE' AND t.used_at IS NOT NULL AND u.status = 'ACTIVE'`,
+      [hashOneTime(token)],
+      db,
+    ),
+  );
+  return !!r;
+}
+const alreadyAccepted = () =>
+  AppError.conflict('This invitation has already been accepted. Sign in with your e-mail and the password you chose.', 'INVITATION_ACCEPTED');
+
 api.post(
   '/manage/auth/reset-password',
   { auth: 'public', limited: true, summary: 'Set a new password with a reset link', body: z.object({ token: tokenBody, password: passwordSchema }).strict() },
@@ -205,7 +225,7 @@ api.post(
   { auth: 'public', limited: true, summary: 'Who an invitation link is for', body: z.object({ token: tokenBody }).strict() },
   async ({ body }) => {
     const t = await withSystem((db) => tokenRow(db, body.token, 'INVITE'));
-    if (!t) throw AppError.badRequest(INVALID_LINK);
+    if (!t) throw (await inviteAccepted(body.token)) ? alreadyAccepted() : AppError.badRequest(INVALID_LINK);
     const projects = await withSystem((db) =>
       rows<{ name: string }>(
         `SELECT p.name FROM project_memberships m JOIN projects p ON p.id = m.project_id WHERE m.user_id = $1 AND m.status = 'ACTIVE' ORDER BY p.name`,
@@ -238,15 +258,16 @@ api.post(
       await audit(db, req, { projectId: null, action: 'staff.invitation_accepted', resource: 'user', resourceId: t.user_id, actor: { kind: 'STAFF', id: t.user_id, label: t.email } });
       return true;
     });
-    if (!done) throw AppError.badRequest(INVALID_LINK);
-    return ok(null, 'Your account is ready. You can sign in now.');
+    if (!done) throw (await inviteAccepted(body.token)) ? alreadyAccepted() : AppError.badRequest(INVALID_LINK);
+    return ok(null, 'Invitation accepted. You can sign in now.');
   },
 );
 
 /* The active project as the workspace shows it: the member's permissions decide the sidebar, buttons and routes. */
 api.get('/manage/context', { auth: 'staff', allowPasswordChange: true, summary: 'Active project, roles and permissions' }, async ({ db, staff }) => {
   const project = await one(
-    `SELECT id, code, name, slug, description, timezone, settings, default_form_id, expires_at, max_submissions, max_users FROM projects WHERE id = $1`,
+    `SELECT p.id, p.code, p.name, p.slug, p.description, p.timezone, p.settings, p.default_form_id, p.expires_at, ${LIMIT_COLUMNS}
+     FROM projects p ${PLAN_JOIN} WHERE p.id = $1`,
     [staff.project.id],
     db,
   );
@@ -258,7 +279,15 @@ api.get('/manage/context', { auth: 'staff', allowPasswordChange: true, summary: 
     permissions: [...staff.access.permissions].sort(),
     isProjectAdmin: staff.access.isProjectAdmin,
     assignedOnly: staff.access.assignedOnly,
+    /* The subscription plan (null: none, every module): the workspace hides what the plan leaves out. */
+    plan: staff.plan ? { id: staff.plan.id, name: staff.plan.name, features: staff.plan.features } : null,
   });
+});
+
+/* The project's subscription (only when it has a plan): the plan, what it includes, its expiry and the use of each limit. */
+api.get('/manage/subscription', { auth: 'staff', permission: 'settings.view', summary: "The project's subscription plan, expiry and usage" }, async ({ db, staff }) => {
+  if (!staff.plan) throw AppError.notFound('This project has no subscription plan.');
+  return ok(await subscriptionOf(db, staff.project.id));
 });
 
 api.get('/manage/permissions', { auth: 'staff', permission: 'roles.view', summary: 'The permission catalogue' }, async () => ok(PERMISSIONS));

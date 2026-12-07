@@ -5,6 +5,7 @@ import { logger } from '../lib/logger';
 import { runExports } from '../modules/exports';
 import { deliverDue, formLink, notify } from '../notifications/service';
 import { storage } from '../services/storage';
+import { remindSubscriptions } from '../subscriptions/reminders';
 
 /*
  * Background jobs, idempotent and safe to run again after a restart or a missed run: every job finds its work from the
@@ -146,6 +147,7 @@ export async function runJobsOnce(): Promise<void> {
       ['exports', runExports],
       ['notifications', () => deliverDue()],
       ['clean-up', cleanUp],
+      ['subscription-reminders', () => remindSubscriptions()],
     ] as const) {
       try {
         await job();

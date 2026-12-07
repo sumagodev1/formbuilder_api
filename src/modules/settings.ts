@@ -16,6 +16,7 @@ import { scanUpload } from '../services/scanner';
 import { storage } from '../services/storage';
 import { DEFAULT_STATUSES } from './applications';
 import { appearanceFields, FONTS } from '../forms/appearance';
+import { LIMIT_COLUMNS, PLAN_JOIN } from '../subscriptions/plans';
 
 /*
  * Project settings (name, public path, time zone, default form, review statuses), branding (with inheritance: a form's
@@ -52,7 +53,8 @@ const contactSchema = z
 
 api.get('/manage/settings', { auth: 'staff', anyPermission: ['settings.view', 'branding.view'], summary: 'Project settings and branding' }, async ({ db, staff }) => {
   const p = await one(
-    `SELECT id, code, name, slug, description, timezone, default_form_id, settings, max_submissions, max_users, max_storage_mb, storage_bytes, expires_at, subscription_plan FROM projects WHERE id = $1`,
+    `SELECT p.id, p.code, p.name, p.slug, p.description, p.timezone, p.default_form_id, p.settings, ${LIMIT_COLUMNS}, p.storage_bytes, p.expires_at, p.plan_id
+     FROM projects p ${PLAN_JOIN} WHERE p.id = $1`,
     [staff.project.id],
     db,
   );
@@ -94,7 +96,7 @@ api.patch(
   },
 );
 
-api.put('/manage/branding', { auth: 'staff', permission: 'branding.edit', summary: 'Project branding', body: brandingSchema }, async ({ db, staff, body, req }) => {
+api.put('/manage/branding', { auth: 'staff', permission: 'branding.edit', feature: 'branding', summary: 'Project branding', body: brandingSchema }, async ({ db, staff, body, req }) => {
   for (const k of ['logoAssetId', 'faviconAssetId', 'bannerAssetId'] as const) {
     const id = body[k];
     if (id && !(await one(`SELECT 1 FROM project_assets WHERE id = $1`, [id], db))) throw AppError.validation([{ field: `body.${k}`, message: 'Unknown image' }]);
@@ -108,7 +110,7 @@ api.put('/manage/branding', { auth: 'staff', permission: 'branding.edit', summar
 
 api.post(
   '/manage/branding/assets',
-  { auth: 'staff', permission: 'branding.edit', summary: 'Upload a logo, favicon or banner (PNG, JPEG, WEBP; max 2 MB)', multipart: { receive: singleFile(2), description: 'file + kind' }, status: 201 },
+  { auth: 'staff', permission: 'branding.edit', feature: 'branding', summary: 'Upload a logo, favicon or banner (PNG, JPEG, WEBP; max 2 MB)', multipart: { receive: singleFile(2), description: 'file + kind' }, status: 201 },
   async ({ db, staff, req }) => {
     const file = uploadedFile(req);
     const kind = String((req.body as Record<string, unknown> | undefined)?.kind ?? '').toUpperCase();

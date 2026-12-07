@@ -33,6 +33,8 @@ const URL_RE = /^https?:\/\/[^\s/$.?#][^\s]*\.[^\s]{2,}$/i;
 const PHONE_RE = /^\+?\d{7,15}$/;
 const DOC_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const normalisePhone = (v: string) => v.replace(/[\s\-().]/g, '');
+/* A phone number as phone fields accept it: an optional + with the country code, 7–15 digits; spaces, dashes, dots, brackets. */
+export const isPhoneNumber = (v: string) => PHONE_RE.test(normalisePhone(v));
 const fmt = (d: string) => d.split('-').reverse().join('/');
 
 export interface CheckContext extends EvalContext {

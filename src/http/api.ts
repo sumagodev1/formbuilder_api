@@ -15,6 +15,7 @@ import {
 import { AppError, ERROR_CODES, type FieldError } from './errors';
 import { handle, limiter, zodDetails } from './middleware';
 import { sendReply, type Reply } from './respond';
+import { blockedByPlan, requireFeature } from '../subscriptions/plans';
 
 extendZodWithOpenApi(z);
 
@@ -58,6 +59,8 @@ interface Spec<A extends Auth, P extends z.ZodTypeAny, Q extends z.ZodTypeAny, B
   permission?: string | string[];
   /* staff: at least one of these. */
   anyPermission?: string[];
+  /* staff: a module of subscription plans (refused when the project's plan leaves it out). */
+  feature?: string;
   /* staff: allowed while the user must still change a temporary password. */
   allowPasswordChange?: boolean;
   summary: string;
@@ -101,12 +104,20 @@ export const setPublicResolver = (fn: typeof resolveTarget) => {
   resolveTarget = fn;
 };
 
-function checkPermissions(staff: StaffContext, spec: { permission?: string | string[]; anyPermission?: string[] }) {
+function checkPermissions(staff: StaffContext, spec: { permission?: string | string[]; anyPermission?: string[]; feature?: string }) {
+  if (spec.feature) requireFeature(staff.plan, spec.feature);
   const all = spec.permission === undefined ? [] : Array.isArray(spec.permission) ? spec.permission : [spec.permission];
   const missing = all.filter((p) => !staff.access.can(p));
+  /* Missing because the plan leaves the module out: say so (the member's roles would allow it). */
+  for (const p of missing) {
+    const planError = blockedByPlan(staff.plan, p);
+    if (planError) throw planError;
+  }
   if (missing.length) throw AppError.forbidden('You do not have permission to perform this action');
-  if (spec.anyPermission?.length && !spec.anyPermission.some((p) => staff.access.can(p)))
-    throw AppError.forbidden('You do not have permission to perform this action');
+  if (spec.anyPermission?.length && !spec.anyPermission.some((p) => staff.access.can(p))) {
+    const planError = spec.anyPermission.map((p) => blockedByPlan(staff.plan, p)).find(Boolean);
+    throw planError ?? AppError.forbidden('You do not have permission to perform this action');
+  }
 }
 
 export class Api {

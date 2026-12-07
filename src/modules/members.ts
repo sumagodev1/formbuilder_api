@@ -5,7 +5,7 @@ import { Api } from '../http/api';
 import type { StaffContext } from '../http/auth';
 import { AppError, describeDependencies } from '../http/errors';
 import { created, ok } from '../http/respond';
-import { activeAdminCount, addMember, issueUserToken, membersOf, acceptUrl } from '../identity/users';
+import { activeAdminCount, addMember, checkUserLimit, issueUserToken, membersOf, acceptUrl } from '../identity/users';
 import { passwordSchema } from '../lib/passwords';
 import { email, idParams, optionalText, text, uuid } from '../lib/text';
 import { FIELD_LEVELS, isPermission, PERMISSIONS } from '../rbac/permissions';
@@ -154,6 +154,8 @@ api.post(
       if (!staff.access.isProjectAdmin && (await isAdminMembership(db, m.id)))
         throw AppError.forbidden('Only a Project Administrator can deactivate a Project Administrator.');
     }
+    /* Activating someone takes a place of the user limit. */
+    if (body.status === 'ACTIVE' && m.status !== 'ACTIVE') await checkUserLimit(db, staff.project.id);
     await db.query(`UPDATE project_memberships SET status = $2 WHERE id = $1`, [m.id, body.status]);
     await audit(db, req, {
       projectId: staff.project.id,

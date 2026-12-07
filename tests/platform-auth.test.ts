@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pool } from '../src/db/pool';
+import { pool, withSystem } from '../src/db/pool';
 import { testOutbox } from '../src/services/mailer';
 import { call, createProject, lastLink, memberWith, PASSWORD, publishedForm, schemaOf, BASIC_FIELDS, staffToken, submitAnonymous, superAdmin, unique, useDatabase } from './helpers/setup';
 
@@ -72,7 +72,8 @@ describe('Super Admin', () => {
   it('an expired subscription blocks like a deactivation', async () => {
     const root = await superAdmin();
     const p = await createProject(root);
-    await call('patch', `/platform/projects/${p.id}`, root).send({ expiresAt: new Date(Date.now() - 1000).toISOString() });
+    /* A past expiry cannot be set any more (it must be in the future when set); the clock simply runs past it. */
+    await withSystem((db) => db.query(`UPDATE projects SET expires_at = now() - interval '1 second' WHERE id = $1`, [p.id]));
     expect((await call('get', '/manage/forms', p.token)).status).toBe(403);
   });
 

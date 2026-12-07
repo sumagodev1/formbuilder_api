@@ -6,6 +6,7 @@ import { availabilityOf, FORM_COLUMNS, formById, indexFields, mastersFor, versio
 import { Api } from '../http/api';
 import type { StaffContext } from '../http/auth';
 import { AppError, ERROR_CODES, describeDependencies } from '../http/errors';
+import { limitError, projectLimits, requireFeature } from '../subscriptions/plans';
 import { created, ok } from '../http/respond';
 import { isTimeZone, utcToZoned, zonedToUtc } from '../lib/dates';
 import { formSlug, suggestSlug } from '../lib/slug';
@@ -149,6 +150,12 @@ async function createForm(
   schema: FormSchema,
 ): Promise<string> {
   if (await one(`SELECT 1 FROM form_slugs WHERE slug = $1`, [f.slug], db)) throw AppError.conflict('Another form of this project uses this path.', 'SLUG_TAKEN');
+  /* The form limit of the plan (or the project): every form counts, archived ones too. */
+  const limits = await projectLimits(db, staff.project.id, true);
+  if (limits.max_forms) {
+    const n = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM forms WHERE project_id = $1`, [staff.project.id], db))!.n;
+    if (n >= limits.max_forms) throw limitError('maxForms', limits.max_forms, limits.plan_name);
+  }
   const s = f.settings ?? {};
   const row = await one<{ id: string }>(
     `INSERT INTO forms (project_id, name, slug, description, auth_mode, timezone, messages, branding, application_prefix,
@@ -253,6 +260,11 @@ api.patch(
     const toUtc = (v: string | null | undefined, current: Date | null) => (v === undefined ? (body.timezone && current ? zonedToUtc(utcToZoned(current, f.timezone), tz) : current) : v === null ? null : zonedToUtc(v, tz));
     const opens = toUtc(body.opensLocal, f.opens_at);
     const closes = toUtc(body.closesLocal, f.closes_at);
+    /* Without the plan's modules: no new opening or closing date (one can still be removed), no change of the form's branding. */
+    const newDate = (v: string | null | undefined, at: Date | null, was: Date | null) => v !== undefined && v !== null && at?.getTime() !== was?.getTime();
+    if (newDate(body.opensLocal, opens, f.opens_at) || newDate(body.closesLocal, closes, f.closes_at)) requireFeature(staff.plan, 'scheduling');
+    const branding = body.branding ? stripNull({ ...f.branding, ...body.branding }) : f.branding;
+    if (body.branding && JSON.stringify(sorted(branding)) !== JSON.stringify(sorted(f.branding))) requireFeature(staff.plan, 'branding');
     if (opens && closes && closes <= opens) throw AppError.validation([{ field: 'body.closesLocal', message: 'The closing time must be after the opening time' }]);
     if (body.hardCap !== undefined && body.hardCap !== null && body.targetCount !== undefined && body.targetCount !== null && body.hardCap < body.targetCount)
       throw AppError.validation([{ field: 'body.hardCap', message: 'The hard cap is below the target' }]);
@@ -279,7 +291,7 @@ api.patch(
         body.allowMultiple ?? f.allow_multiple,
         body.applicationPrefix ?? f.application_prefix,
         JSON.stringify(body.messages ? stripNull({ ...f.messages, ...body.messages }) : f.messages),
-        JSON.stringify(body.branding ? stripNull({ ...f.branding, ...body.branding }) : f.branding),
+        JSON.stringify(branding),
         staff.id,
       ],
     );
@@ -296,6 +308,8 @@ api.patch(
 );
 
 const stripNull = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined && v !== ''));
+/* The same settings in key order (to compare two of them). */
+const sorted = (o: Record<string, unknown> | null | undefined) => Object.fromEntries(Object.entries(o ?? {}).sort(([a], [b]) => a.localeCompare(b)));
 
 /* A new path; the old one stays an alias (a redirect) of this form, never given to another form. */
 api.patch(

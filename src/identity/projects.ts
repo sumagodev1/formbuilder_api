@@ -15,7 +15,10 @@ export interface ProjectInput {
   maxSubmissions?: number | null;
   maxUsers?: number | null;
   maxStorageMb?: number | null;
-  subscriptionPlan?: string | null;
+  maxForms?: number | null;
+  /* The subscription plan (null: none, every module) and when the subscription started. */
+  planId?: string | null;
+  planStartedAt?: string | null;
   expiresAt?: string | null;
 }
 
@@ -32,8 +35,8 @@ export async function createProject(db: Db, p: ProjectInput, createdBy: string |
     throw AppError.conflict('This project code is already used.', 'CODE_TAKEN');
   const row = await one<{ id: string }>(
     `INSERT INTO projects (code, name, slug, description, status, timezone, max_submissions, max_users, max_storage_mb,
-                           subscription_plan, expires_at, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+                           max_forms, plan_id, plan_started_at, expires_at, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
     [
       p.code,
       p.name,
@@ -44,7 +47,9 @@ export async function createProject(db: Db, p: ProjectInput, createdBy: string |
       p.maxSubmissions ?? null,
       p.maxUsers ?? null,
       p.maxStorageMb ?? null,
-      p.subscriptionPlan ?? null,
+      p.maxForms ?? null,
+      p.planId ?? null,
+      p.planId ? (p.planStartedAt ?? new Date().toISOString()) : null,
       p.expiresAt ?? null,
       createdBy,
     ],

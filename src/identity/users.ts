@@ -1,6 +1,7 @@
 import { config } from '../config';
 import { one, rows, type Db, type TxClient } from '../db/pool';
 import { AppError } from '../http/errors';
+import { limitError, projectLimits } from '../subscriptions/plans';
 import { hashPassword } from '../lib/passwords';
 import { hashOneTime, newOneTimeToken } from '../lib/tokens';
 import { sendMail, systemMail } from '../services/mailer';
@@ -80,14 +81,7 @@ export async function addMember(
   const existing = await one<{ id: string }>(`SELECT id FROM project_memberships WHERE project_id = $1 AND user_id = $2`, [projectId, user!.id], db);
   if (existing) throw AppError.conflict('This person is already a member of the project.');
 
-  const limits = await one<{ max_users: number | null; members: number }>(
-    `SELECT p.max_users, (SELECT count(*) FROM project_memberships WHERE project_id = p.id AND status = 'ACTIVE') AS members
-     FROM projects p WHERE p.id = $1 FOR UPDATE`,
-    [projectId],
-    db,
-  );
-  if (limits?.max_users && limits.members >= limits.max_users)
-    throw AppError.conflict(`The project's user limit (${limits.max_users}) is reached.`, 'LIMIT_REACHED');
+  await checkUserLimit(db, projectId);
 
   const membership = await one<{ id: string }>(
     `INSERT INTO project_memberships (project_id, user_id, status, invited_by) VALUES ($1, $2, 'ACTIVE', $3) RETURNING id`,
@@ -162,4 +156,12 @@ export async function membersOf(db: Db, projectId: string) {
     [projectId],
     db,
   );
+}
+
+/* The user limit of the plan (or the project): active members. Locks the project until the transaction ends. */
+export async function checkUserLimit(db: Db, projectId: string): Promise<void> {
+  const limits = await projectLimits(db, projectId, true);
+  if (!limits.max_users) return;
+  const n = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM project_memberships WHERE project_id = $1 AND status = 'ACTIVE'`, [projectId], db))!.n;
+  if (n >= limits.max_users) throw limitError('maxUsers', limits.max_users, limits.plan_name);
 }

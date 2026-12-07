@@ -7,14 +7,15 @@ import { AppError } from '../http/errors';
 import { created, ok } from '../http/respond';
 import { activeAdminCount, addMember, issueUserToken, projectAdminRoleId, resetUrl, revokeUserSessions } from '../identity/users';
 import { changeProjectSlug, createProject, deleteProject, projectStats } from '../identity/projects';
-import { isTimeZone } from '../lib/dates';
+import { isTimeZone, utcToZoned, zonedToUtc } from '../lib/dates';
 import { listQuery, offset, pageMeta, contains } from '../lib/paging';
 import { hashPassword, passwordMatches, passwordSchema } from '../lib/passwords';
 import { projectSlug, suggestSlug } from '../lib/slug';
-import { color, email, idParams, optionalText, text, uuid } from '../lib/text';
+import { color, email, idParams, optionalPhone, optionalText, personName, text, uuid } from '../lib/text';
 import { signToken } from '../lib/tokens';
 import { audit, platformActor } from '../services/audit';
 import { sendMail, systemMail } from '../services/mailer';
+import { LIMIT_COLUMNS, PLAN_JOIN, subscriptionOf } from '../subscriptions/plans';
 
 /*
  * The Platform Super Admin (/super-admin): a realm of its own, never a project membership, so project administrators cannot
@@ -31,9 +32,55 @@ const code = z
   .toUpperCase()
   .regex(/^[A-Z][A-Z0-9-]{1,19}$/, 'Code: 2–20 capital letters, digits or hyphens, starting with a letter');
 const limit = z.number().int().positive().max(100_000_000).nullable().optional();
+/* The expiry as wall-clock time in the project's time zone (as form schedules are given), or as an ISO moment. */
+const localTime = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, 'Use YYYY-MM-DDTHH:MM');
+const expiryFields = {
+  expiresAt: z.string().datetime({ offset: true }).nullable().optional(),
+  expiresLocal: localTime.nullable().optional(),
+};
+const FUTURE_EXPIRY = 'Choose a future expiry date and time';
+
+/*
+ * The expiry a request asks for: undefined = not given, null = no expiry. A new expiry must lie in the future; the one the
+ * project has now may be sent back unchanged (an expired project can still be edited in its other fields).
+ */
+function requestedExpiry(body: { expiresAt?: string | null; expiresLocal?: string | null }, timeZone: string, current: Date | null = null): Date | null | undefined {
+  if (body.expiresAt !== undefined && body.expiresLocal !== undefined)
+    throw AppError.validation([{ field: 'body.expiresLocal', message: 'Send either expiresAt or expiresLocal' }]);
+  const field = body.expiresLocal !== undefined ? 'body.expiresLocal' : 'body.expiresAt';
+  let next: Date | null | undefined;
+  if (body.expiresLocal !== undefined) next = body.expiresLocal === null ? null : zonedToUtc(body.expiresLocal, timeZone);
+  else if (body.expiresAt !== undefined) next = body.expiresAt === null ? null : new Date(body.expiresAt);
+  if (!next) return next;
+  const unchanged =
+    current !== null &&
+    (body.expiresLocal ? utcToZoned(current, timeZone) === body.expiresLocal : current.getTime() === next.getTime());
+  if (unchanged) return undefined;
+  if (next.getTime() <= Date.now()) throw AppError.validation([{ field, message: FUTURE_EXPIRY }]);
+  return next;
+}
+
+/* A plan to give a project: it exists and is active (an inactive or cancelled plan stays only with the projects that have it). */
+async function choosablePlan(db: Db, planId: string, current: string | null = null) {
+  const plan = await one<{ id: string; name: string; status: string; duration_days: number | null }>(
+    `SELECT id, name, status, duration_days FROM subscription_plans WHERE id = $1`,
+    [planId],
+    db,
+  );
+  if (!plan) throw AppError.validation([{ field: 'body.planId', message: 'This plan does not exist' }]);
+  if (plan.status !== 'ACTIVE' && plan.id !== current)
+    throw AppError.validation([
+      { field: 'body.planId', message: plan.status === 'INACTIVE' ? `The plan ${plan.name} is inactive: activate it or choose another plan` : `The plan ${plan.name} is cancelled: choose another plan` },
+    ]);
+  return plan;
+}
+
+/* When a subscription that starts now ends, by its plan (null: never). */
+const planEnd = (durationDays: number | null, from = new Date()) => (durationDays ? new Date(from.getTime() + durationDays * 86_400_000) : null);
+
 const adminInput = z
   .object({
-    name: text('Administrator name', 150),
+    name: personName('Name', 150),
     email,
     mode: z.enum(['invite', 'password']).default('invite'),
     password: passwordSchema.optional(),
@@ -103,9 +150,10 @@ api.post(
     const row = await one<{ password_hash: string }>(`SELECT password_hash FROM platform_admins WHERE id = $1`, [admin.id], db);
     if (!(await passwordMatches(body.currentPassword, row?.password_hash))) throw AppError.validation([{ field: 'body.currentPassword', message: 'Current password is not correct' }]);
     await db.query(`UPDATE platform_admins SET password_hash = $2 WHERE id = $1`, [admin.id, await hashPassword(body.newPassword)]);
-    await db.query(`UPDATE platform_sessions SET revoked_at = now() WHERE admin_id = $1 AND id <> $2 AND revoked_at IS NULL`, [admin.id, admin.sessionId]);
+    /* Every session ends, this one too: the console signs in again with the new password. */
+    await db.query(`UPDATE platform_sessions SET revoked_at = now() WHERE admin_id = $1 AND revoked_at IS NULL`, [admin.id]);
     await audit(db, req, { projectId: null, action: 'platform.password_changed', resource: 'platform_admin', resourceId: admin.id, actor: platformActor(admin) });
-    return ok(null, 'Password changed');
+    return ok(null, 'Password changed successfully. Please sign in with your new password.');
   },
 );
 
@@ -120,7 +168,9 @@ api.get('/platform/dashboard', { auth: 'platform', summary: 'Platform totals' },
             (SELECT count(*) FROM applications WHERE status = 'SUBMITTED' AND deleted_at IS NULL) AS submissions,
             (SELECT count(*) FROM applications WHERE status = 'DRAFT' AND deleted_at IS NULL) AS drafts,
             (SELECT count(*) FROM users WHERE status = 'ACTIVE') AS staff_users,
-            (SELECT count(*) FROM applications WHERE status = 'SUBMITTED' AND submitted_at > now() - interval '7 days') AS submissions_7d`,
+            (SELECT count(*) FROM applications WHERE status = 'SUBMITTED' AND submitted_at > now() - interval '7 days') AS submissions_7d,
+            (SELECT count(*) FROM projects WHERE plan_id IS NOT NULL AND expires_at > now() AND expires_at <= now() + interval '30 days') AS expiring_30d,
+            (SELECT count(*) FROM subscription_plans WHERE status = 'ACTIVE') AS plans`,
     [],
     db,
   );
@@ -150,8 +200,10 @@ const projectBody = z
     maxSubmissions: limit,
     maxUsers: limit,
     maxStorageMb: limit,
-    subscriptionPlan: optionalText('Subscription plan', 60),
-    expiresAt: z.string().datetime({ offset: true }).nullable().optional(),
+    maxForms: limit,
+    /* The subscription plan (null or left out: none, every module). Without an expiry, the plan's duration sets it. */
+    planId: uuid('Plan').nullable().optional(),
+    ...expiryFields,
     admin: adminInput,
   })
   .strict();
@@ -183,9 +235,9 @@ api.get('/platform/projects', { auth: 'platform', summary: 'Projects with their 
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const total = (await one<{ n: number }>(`SELECT count(*) AS n FROM projects p ${w}`, params, db))!.n;
   const list = await rows<{ id: string }>(
-    `SELECT p.id, p.code, p.name, p.slug, p.status, p.timezone, p.expires_at, p.subscription_plan, p.max_submissions, p.max_users,
-            p.max_storage_mb, p.storage_bytes, p.created_at, (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired
-     FROM projects p ${w} ORDER BY p.${query.sortBy} ${query.sortOrder}, p.id LIMIT ${query.limit} OFFSET ${offset(query)}`,
+    `SELECT p.id, p.code, p.name, p.slug, p.status, p.timezone, p.expires_at, p.plan_id, sp.status AS plan_status, ${LIMIT_COLUMNS},
+            p.storage_bytes, p.created_at, (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired
+     FROM projects p ${PLAN_JOIN} ${w} ORDER BY p.${query.sortBy} ${query.sortOrder}, p.id LIMIT ${query.limit} OFFSET ${offset(query)}`,
     params,
     db,
   );
@@ -200,6 +252,9 @@ api.get('/platform/projects', { auth: 'platform', summary: 'Projects with their 
 
 api.post('/platform/projects', { auth: 'platform', summary: 'Create a project with its first administrator', body: projectBody, status: 201 }, async ({ db, admin, body, req }) => {
   const slug = body.slug ?? suggestSlug(body.name);
+  const plan = body.planId ? await choosablePlan(db, body.planId) : null;
+  let expiresAt = requestedExpiry(body, body.timezone);
+  if (expiresAt === undefined && plan) expiresAt = planEnd(plan.duration_days);
   const projectId = await createProject(
     db,
     {
@@ -212,8 +267,9 @@ api.post('/platform/projects', { auth: 'platform', summary: 'Create a project wi
       maxSubmissions: body.maxSubmissions,
       maxUsers: body.maxUsers,
       maxStorageMb: body.maxStorageMb,
-      subscriptionPlan: body.subscriptionPlan,
-      expiresAt: body.expiresAt,
+      maxForms: body.maxForms,
+      planId: plan?.id ?? null,
+      expiresAt: expiresAt ? expiresAt.toISOString() : null,
     },
     admin.id,
   );
@@ -225,20 +281,22 @@ api.post('/platform/projects', { auth: 'platform', summary: 'Create a project wi
     resource: 'project',
     resourceId: projectId,
     actor: platformActor(admin),
-    details: { code: body.code, slug, adminUserId: member.userId, adminMode: body.admin.mode, existingUser: !member.created },
+    details: { code: body.code, slug, plan: plan?.name ?? null, adminUserId: member.userId, adminMode: body.admin.mode, existingUser: !member.created },
   });
   return created({ id: projectId, slug, admin: { userId: member.userId, existingUser: !member.created, inviteUrl: member.inviteUrl } }, 'Project created');
 });
 
 async function projectDetail(db: Db, id: string) {
   const p = await one<Record<string, unknown>>(
-    `SELECT id, code, name, slug, description, status, timezone, max_submissions, max_users, max_storage_mb, storage_bytes,
-            subscription_plan, expires_at, created_at, updated_at, (expires_at IS NOT NULL AND expires_at <= now()) AS expired
+    `SELECT id, code, name, slug, description, status, timezone, max_submissions, max_users, max_storage_mb, max_forms, storage_bytes,
+            plan_id, plan_started_at, expires_at, created_at, updated_at, (expires_at IS NOT NULL AND expires_at <= now()) AS expired
      FROM projects WHERE id = $1`,
     [id],
     db,
   );
   if (!p) throw AppError.notFound('Project not found');
+  /* The expiry also as wall-clock time of the project's time zone, the way the console edits it. */
+  const expiresLocal = p.expires_at ? utcToZoned(p.expires_at as Date, p.timezone as string) : null;
   const [stats] = await projectStats(db, [id]);
   const admins = await rows(
     `SELECT u.id AS user_id, u.name, u.email, u.status AS user_status, m.status AS membership_status, u.last_login_at
@@ -249,7 +307,15 @@ async function projectDetail(db: Db, id: string) {
     db,
   );
   const aliases = await rows(`SELECT slug, is_primary, created_at FROM project_slugs WHERE project_id = $1 ORDER BY is_primary DESC, created_at`, [id], db);
-  return { ...p, stats, admins, aliases };
+  const subscription = await subscriptionOf(db, id);
+  /* Reminder days passed together got one e-mail (for the nearest): one entry. */
+  const reminders = await rows(
+    `SELECT expires_at, min(days_before) AS days_before, sent_at, max(recipients) AS recipients FROM subscription_reminders
+     WHERE project_id = $1 GROUP BY expires_at, sent_at ORDER BY sent_at DESC LIMIT 10`,
+    [id],
+    db,
+  );
+  return { ...p, expires_local: expiresLocal, stats, admins, aliases, subscription: { ...subscription, reminders } };
 }
 
 api.get('/platform/projects/:id', { auth: 'platform', summary: 'A project with its statistics and administrators', params: idParams }, async ({ db, params }) =>
@@ -272,14 +338,24 @@ api.patch(
         maxSubmissions: limit,
         maxUsers: limit,
         maxStorageMb: limit,
-        subscriptionPlan: optionalText('Subscription plan', 60),
-        expiresAt: z.string().datetime({ offset: true }).nullable().optional(),
+        maxForms: limit,
+        /* Another plan starts a new subscription: without an expiry, it lasts the plan's duration from now. null: no plan. */
+        planId: uuid('Plan').nullable().optional(),
+        ...expiryFields,
       })
       .strict(),
   },
   async ({ db, admin, params, body, req }) => {
-    const before = await one<Record<string, unknown>>(`SELECT name, status, slug, max_submissions, max_users, max_storage_mb, expires_at FROM projects WHERE id = $1 FOR UPDATE`, [params.id], db);
+    const before = await one<{ status: string; slug: string; timezone: string; expires_at: Date | null; plan_id: string | null }>(
+      `SELECT status, slug, timezone, expires_at, plan_id FROM projects WHERE id = $1 FOR UPDATE`,
+      [params.id],
+      db,
+    );
     if (!before) throw AppError.notFound('Project not found');
+    let expiresAt = requestedExpiry(body, body.timezone ?? before.timezone, before.expires_at);
+    const planChanged = body.planId !== undefined && body.planId !== before.plan_id;
+    const plan = planChanged && body.planId ? await choosablePlan(db, body.planId, before.plan_id) : null;
+    if (planChanged && plan && expiresAt === undefined) expiresAt = planEnd(plan.duration_days);
     const map: Record<string, string> = {
       name: 'name',
       description: 'description',
@@ -288,8 +364,7 @@ api.patch(
       maxSubmissions: 'max_submissions',
       maxUsers: 'max_users',
       maxStorageMb: 'max_storage_mb',
-      subscriptionPlan: 'subscription_plan',
-      expiresAt: 'expires_at',
+      maxForms: 'max_forms',
     };
     const sets: string[] = [];
     const values: unknown[] = [params.id];
@@ -299,11 +374,19 @@ api.patch(
       values.push(v);
       sets.push(`${col} = $${values.length}`);
     }
+    if (expiresAt !== undefined) {
+      values.push(expiresAt);
+      sets.push(`expires_at = $${values.length}`);
+    }
+    if (planChanged) {
+      values.push(plan?.id ?? null);
+      sets.push(`plan_id = $${values.length}`, `plan_started_at = ${plan ? 'now()' : 'NULL'}`);
+    }
     if (sets.length) await db.query(`UPDATE projects SET ${sets.join(', ')} WHERE id = $1`, values);
     if (body.slug && body.slug !== before.slug) await changeProjectSlug(db, params.id, body.slug);
     const changed = Object.keys(body);
-    const action = body.status && body.status !== before.status ? `project.${body.status.toLowerCase()}` : 'project.updated';
-    await audit(db, req, { projectId: params.id, action, resource: 'project', resourceId: params.id, actor: platformActor(admin), details: { changed, statusBefore: before.status } });
+    const action = body.status && body.status !== before.status ? `project.${body.status.toLowerCase()}` : planChanged ? 'project.plan_changed' : 'project.updated';
+    await audit(db, req, { projectId: params.id, action, resource: 'project', resourceId: params.id, actor: platformActor(admin), details: { changed, statusBefore: before.status, ...(planChanged ? { planBefore: before.plan_id, plan: plan?.name ?? null } : {}) } });
     return ok(await projectDetail(db, params.id), 'Project updated');
   },
 );
@@ -313,6 +396,35 @@ api.delete('/platform/projects/:id', { auth: 'platform', summary: 'Delete an emp
   await audit(db, req, { projectId: null, action: 'project.deleted', resource: 'project', resourceId: params.id, actor: platformActor(admin) });
   return ok(null, 'Project deleted');
 });
+
+/*
+ * Renew the subscription: it ends `expiresLocal` when given, otherwise one plan duration after its current end (or after
+ * now, when it has ended already). A renewed subscription is reminded again before its new end. A cancelled plan is not
+ * renewed: the project gets another plan instead.
+ */
+api.post(
+  '/platform/projects/:id/subscription/renew',
+  { auth: 'platform', summary: "Renew a project's subscription", params: idParams, body: z.object(expiryFields).strict() },
+  async ({ db, admin, params, body, req }) => {
+    const p = await one<{ timezone: string; expires_at: Date | null; plan_id: string | null; duration_days: number | null; plan_name: string | null; plan_status: string | null }>(
+      `SELECT p.timezone, p.expires_at, p.plan_id, sp.duration_days, sp.name AS plan_name, sp.status AS plan_status FROM projects p ${PLAN_JOIN} WHERE p.id = $1 FOR UPDATE OF p`,
+      [params.id],
+      db,
+    );
+    if (!p) throw AppError.notFound('Project not found');
+    if (!p.plan_id) throw AppError.conflict('This project has no plan: choose a plan first.');
+    if (p.plan_status === 'CANCELLED') throw AppError.conflict(`The plan ${p.plan_name} is cancelled and cannot be renewed: give the project another plan.`);
+    let expiresAt = requestedExpiry(body, p.timezone);
+    if (expiresAt === undefined) {
+      if (!p.duration_days) throw AppError.validation([{ field: 'body.expiresLocal', message: `The plan ${p.plan_name} has no duration: choose the new expiry` }]);
+      const from = p.expires_at && p.expires_at.getTime() > Date.now() ? p.expires_at : new Date();
+      expiresAt = planEnd(p.duration_days, from);
+    }
+    await db.query(`UPDATE projects SET expires_at = $2 WHERE id = $1`, [params.id, expiresAt]);
+    await audit(db, req, { projectId: params.id, action: 'project.subscription_renewed', resource: 'project', resourceId: params.id, actor: platformActor(admin), details: { from: p.expires_at, to: expiresAt } });
+    return ok(await projectDetail(db, params.id), 'Subscription renewed');
+  },
+);
 
 api.post(
   '/platform/projects/:id/admins',
@@ -407,7 +519,7 @@ const platformSettings = z
     accentColor: color('Accent colour').optional(),
     sidebarColor: color('Sidebar colour').optional(),
     supportEmail: email.nullable().optional(),
-    supportPhone: optionalText('Support phone', 30),
+    supportPhone: optionalPhone('Support phone', 'Enter a valid support phone number'),
     landingHeadline: optionalText('Landing page headline', 160),
     landingText: optionalText('Landing page text', 600),
     loginNote: optionalText('Note on the sign-in pages', 300),

@@ -65,6 +65,10 @@ const SYSTEM_SQL: Record<string, string> = {
   '@version': 'v.version_no',
 };
 
+/* System columns that are moments in time, and a day as date inputs give it. */
+const TIMESTAMP_KEYS = new Set(['@submitted', '@created', '@updated']);
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 export class Where {
   readonly clauses: string[] = [];
   readonly params: unknown[] = [];
@@ -150,7 +154,11 @@ export function buildWhere(staff: StaffContext, catalog: CatalogField[], c: Crit
       case 'gte':
       case 'lte': {
         const op = f.op === 'gte' ? '>=' : '<=';
-        w.add((p) => (isNumber ? `${num} ${op} ${p(values[0])}` : `${text} ${op} ${p(String(values[0] ?? ''))}`));
+        /* A day (YYYY-MM-DD) includes all of it: "to 7 Dec" keeps what happened on 7 Dec, in the form's time zone. */
+        const day = typeof values[0] === 'string' && DAY_RE.test(values[0]);
+        if (day && TIMESTAMP_KEYS.has(f.key)) w.add((p) => `(${col} AT TIME ZONE (SELECT tz.timezone FROM forms tz WHERE tz.id = ${p(c.formId)}))::date ${op} ${p(values[0])}::date`);
+        else if (day && json) w.add((p) => `left(${text}, 10) ${op} ${p(values[0])}`);
+        else w.add((p) => (isNumber ? `${num} ${op} ${p(values[0])}` : `${text} ${op} ${p(String(values[0] ?? ''))}`));
         break;
       }
       case 'between':

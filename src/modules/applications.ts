@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { one, rows, type Db } from '../db/pool';
 import { checkAnswers, locatedFields, progressOf, type AnswerValue, type Answers } from '../engine';
 import { catalogOf, displayValue, labelsFor, SYSTEM_COLUMNS, visibleValue, type CatalogField, type Labels } from '../applications/catalog';
-import { configFor, dashboardConfigSchema, defaultConfig, unknownKeys, type DashboardConfig } from '../applications/dashboard-config';
+import { configFor, dashboardConfigSchema, defaultConfig, filterProblems, unknownKeys, type DashboardConfig } from '../applications/dashboard-config';
 import { buildWhere, criteriaSchema, filtersParam, orderBy, STAGES, viewable, type Criteria } from '../applications/query';
 import { formById, labelSnapshot, mastersFor, todayFor, versionById } from '../forms/service';
 import { Api } from '../http/api';
@@ -166,6 +166,12 @@ export async function stageCounts(db: Db, staff: StaffContext, catalog: CatalogF
 
 const MULTI = ['checkboxes', 'multiselect'];
 export async function groupCounts(db: Db, staff: StaffContext, catalog: CatalogField[], criteria: Criteria, searchKeys: string[], key: string, labels: Labels) {
+  if (key === '@review') {
+    /* The review statuses in use (no status yet is "New"), for the review status filter. */
+    const w = buildWhere(staff, catalog, criteria, searchKeys);
+    const list = await rows<{ value: string | null; n: number }>(`SELECT a.review_status AS value, count(*) AS n FROM applications a JOIN form_versions v ON v.id = a.version_id WHERE ${w.sql} GROUP BY 1 ORDER BY n DESC LIMIT 50`, w.params, db);
+    return list.map((r) => ({ value: r.value, label: r.value ?? 'New', count: r.n }));
+  }
   const f = viewable(catalog, key);
   if (!f) throw AppError.validation([{ field: 'key', message: 'You cannot group by this field' }]);
   const w = buildWhere(staff, catalog, criteria, searchKeys);
@@ -250,7 +256,7 @@ api.get(
     const criteria: Criteria = { formId: form.id, stage: query.stage, search: query.search, filters: query.filters, versionId: query.versionId, reviewStatus: query.reviewStatus, trash: false };
     const labels = await labelsFor(db, form.id);
     const data = await groupCounts(db, staff, catalog, criteria, config.searchFields, query.key, labels);
-    const field = catalog.find((f) => f.key === query.key)!;
+    const field = SYSTEM_COLUMNS.find((c) => c.key === query.key) ?? catalog.find((f) => f.key === query.key)!;
     return ok({ field: { key: field.key, label: field.label, type: field.type }, data, total: data.reduce((s, d) => s + d.count, 0) });
   },
 );
@@ -328,6 +334,8 @@ api.put(
     }
     const unknown = unknownKeys(body.config, catalog);
     if (unknown.length) throw AppError.validation(unknown.map((k) => ({ field: 'body.config', message: `Unknown field ${k}` })));
+    const badFilters = filterProblems(body.config, catalog);
+    if (badFilters.length) throw AppError.validation(badFilters.map((message) => ({ field: 'body.config.filters', message })));
     await db.query(
       `INSERT INTO dashboard_configurations (project_id, form_id, user_id, config, updated_by) VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (form_id, coalesce(user_id, '00000000-0000-0000-0000-000000000000'::uuid)) DO UPDATE SET config = EXCLUDED.config, updated_by = EXCLUDED.updated_by, updated_at = now()`,

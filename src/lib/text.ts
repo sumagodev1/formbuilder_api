@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isPhoneNumber } from '../engine/validate';
 
 /*
  * Control characters other than tab and line breaks: PostgreSQL refuses NUL outright, which would otherwise be a 500 instead
@@ -29,14 +30,46 @@ export const text = (label: string, max: number) => content(label, max, 1);
 export const optionalText = (label: string, max: number) =>
   z.preprocess((v) => (v === '' ? null : v), content(label, max).nullable().optional());
 
-/* A sign-in e-mail, lower case. */
+/* A sign-in e-mail, lower case. One message per problem: an empty value is only "required", never also "not valid". */
 export const email = z
   .string({ required_error: 'Email is required', invalid_type_error: 'Email must be text' })
   .trim()
   .toLowerCase()
   .min(1, 'Email is required')
   .max(254, 'Email must be at most 254 characters')
-  .email('Enter a valid email address');
+  .pipe(z.string().email('Enter a valid email address'));
+
+/*
+ * A person's name: letters of any script with their combining marks (Devanagari vowel signs, nukta, virama…), spaces and
+ * the punctuation of names (. ' ’ -), with at least one letter. Digits-only or blank names are refused. One message each.
+ */
+const NAME_RE = /^(?:[\p{L}\p{M} .'’-]|\u200c|\u200d)+$/u;
+export const personName = (label: string, max = 150) =>
+  z
+    .string(required(label))
+    .trim()
+    .transform((v) => v.normalize('NFC'))
+    .superRefine((v, ctx) => {
+      const fail = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+      if (!v) return fail(`${label} is required`);
+      if (v.length > max) return fail(`${label} must be at most ${max} characters`);
+      if (!/\p{L}/u.test(v)) return fail(`${label} must contain at least one letter`);
+      if (!NAME_RE.test(v)) return fail(`${label} can contain only letters, spaces and the characters . ' -`);
+    });
+
+/* An optional phone number in the format of phone fields ('' and null become null). */
+export const optionalPhone = (label: string, message = `Enter a valid ${label.toLowerCase()} number`) =>
+  z.preprocess(
+    (v) => (typeof v === 'string' && !v.trim() ? null : v),
+    z
+      .string({ invalid_type_error: `${label} must be text` })
+      .trim()
+      .superRefine((v, ctx) => {
+        if (v.length > 30 || !isPhoneNumber(v)) ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+      })
+      .nullable()
+      .optional(),
+  );
 
 /* An id of a record: a malformed one is a record that does not exist (404), never a 500. */
 export const UUID_RE = /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/i;

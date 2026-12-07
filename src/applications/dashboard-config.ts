@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { one, type Db } from '../db/pool';
 import type { CatalogField } from './catalog';
-import { SYSTEM_KEYS } from './catalog';
+import { SYSTEM_COLUMNS, SYSTEM_KEYS } from './catalog';
+import { FILTER_TYPE_LABELS, FILTER_TYPES, filterTypesFor } from '../engine/filters';
 
 /*
  * The listing / dashboard configuration of a form: columns (order, visibility), default sort, page size, layout, search
@@ -17,7 +18,7 @@ export const dashboardConfigSchema = z
     pageSize: z.number().int().min(5).max(200),
     layout: z.enum(['table', 'cards']),
     searchFields: z.array(key).max(30),
-    filters: z.array(z.object({ key, type: z.enum(['option', 'text', 'range', 'date', 'status']) }).strict()).max(20),
+    filters: z.array(z.object({ key, type: z.enum(FILTER_TYPES) }).strict()).max(20),
     cards: z.array(z.enum(['registered', 'not_started', 'in_progress', 'submitted', 'applications', 'target', 'remaining', 'achievement'])).max(8),
     charts: z.array(z.object({ key, type: z.enum(['bar', 'pie']), title: z.string().max(100).optional() }).strict()).max(8),
   })
@@ -59,11 +60,26 @@ export async function configFor(db: Db, formId: string, userId: string, catalog:
       ...config,
       columns: config.columns.filter((c) => known(c.key)),
       searchFields: config.searchFields.filter(known),
-      filters: config.filters.filter((f) => known(f.key)),
+      filters: config.filters.filter((f, i) => known(f.key) && suits(f, catalog) && config.filters.findIndex((x) => x.key === f.key) === i),
       charts: config.charts.filter((c) => known(c.key)),
     },
     source: own ? 'user' : project ? 'project' : 'default',
   };
+}
+
+/* The type of a filter is one its field offers (a dropdown, a text box...). */
+const typeOf = (key: string, catalog: CatalogField[]) => SYSTEM_COLUMNS.find((c) => c.key === key)?.type ?? catalog.find((f) => f.key === key)?.type ?? '';
+const suits = (f: DashboardConfig['filters'][number], catalog: CatalogField[]) => filterTypesFor(f.key, typeOf(f.key, catalog)).includes(f.type);
+
+/* Filters of a configuration that cannot work: a type its field does not offer, or the same field twice. */
+export function filterProblems(config: DashboardConfig, catalog: CatalogField[]): string[] {
+  const problems: string[] = [];
+  const label = (k: string) => SYSTEM_COLUMNS.find((c) => c.key === k)?.label ?? catalog.find((f) => f.key === k)?.label ?? k;
+  config.filters.forEach((f, i) => {
+    if (config.filters.findIndex((x) => x.key === f.key) !== i) problems.push(`${label(f.key)} has more than one filter`);
+    else if (!suits(f, catalog)) problems.push(filterTypesFor(f.key, typeOf(f.key, catalog)).length ? `${label(f.key)} cannot have a "${FILTER_TYPE_LABELS[f.type]}" filter` : `${label(f.key)} cannot be filtered`);
+  });
+  return problems;
 }
 
 /* A configuration only names fields of the form. */

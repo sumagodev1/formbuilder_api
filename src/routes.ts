@@ -8,6 +8,7 @@ import { mastersApi } from './modules/masters';
 import { membersApi } from './modules/members';
 import { notificationsApi } from './modules/notifications';
 import { platformApi } from './modules/platform';
+import { plansApi } from './modules/plans';
 import { publicApi } from './modules/public';
 import { settingsApi } from './modules/settings';
 import { staffAuthApi } from './modules/staff-auth';
@@ -18,6 +19,7 @@ setPublicResolver(resolvePublicTarget);
 /* Every module's endpoints. */
 export const apis = (): Api[] => [
   platformApi,
+  plansApi,
   staffAuthApi,
   membersApi,
   settingsApi,

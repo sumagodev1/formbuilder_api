@@ -4,6 +4,7 @@ import { readToken, type SessionClaims } from '../lib/tokens';
 import { Access, type RoleGrant } from '../rbac/access';
 import { PERMISSION_KEYS } from '../rbac/permissions';
 import type { FieldLevel } from '../rbac/permissions';
+import { expiredMessage, projectPlan, type ProjectPlan } from '../subscriptions/plans';
 import { AppError } from './errors';
 
 /*
@@ -77,6 +78,8 @@ export interface StaffContext extends StaffUser {
   project: ProjectContext;
   membershipId: string;
   access: Access;
+  /* The project's subscription plan (null: none, every module). */
+  plan: ProjectPlan | null;
 }
 
 export async function loadStaffUser(db: Db, claims: SessionClaims): Promise<StaffUser> {
@@ -110,8 +113,11 @@ export async function loadStaffUser(db: Db, claims: SessionClaims): Promise<Staf
   };
 }
 
-/* A role's grants as the database has them now; the Project Administrator role has every permission of the catalogue. */
-export async function loadRoles(db: Db, membershipId: string): Promise<RoleGrant[]> {
+/*
+ * A role's grants as the database has them now; the Project Administrator role has every permission of the catalogue.
+ * `blocked`: permissions the project's plan takes away (its left-out modules), from every role.
+ */
+export async function loadRoles(db: Db, membershipId: string, blocked: ReadonlySet<string> = new Set()): Promise<RoleGrant[]> {
   const list = await rows<{
     id: string;
     name: string;
@@ -136,7 +142,7 @@ export async function loadRoles(db: Db, membershipId: string): Promise<RoleGrant
     id: r.id,
     name: r.name,
     systemKey: r.system_key,
-    permissions: r.system_key === 'project_admin' ? new Set(PERMISSION_KEYS) : new Set(r.perms ?? []),
+    permissions: new Set([...(r.system_key === 'project_admin' ? PERMISSION_KEYS : (r.perms ?? []))].filter((k) => !blocked.has(k))),
     fieldAccess: r.field_access ?? {},
     recordScope: r.record_scope,
     /* The Project Administrator role is never narrowed. */
@@ -162,24 +168,32 @@ export async function loadStaffContext(db: Db, claims: SessionClaims, user: Staf
     slug: string;
     timezone: string;
     settings: Record<string, unknown>;
+    expires_at: Date | null;
+    plan_id: string | null;
+    plan_name: string | null;
+    plan_features: Record<string, unknown> | null;
   }>(
     `SELECT m.id AS membership_id, m.status AS m_status, p.status AS p_status,
-            (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired, p.code, p.name, p.slug, p.timezone, p.settings
-     FROM project_memberships m JOIN projects p ON p.id = m.project_id
+            (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired, p.code, p.name, p.slug, p.timezone, p.settings,
+            p.expires_at, p.plan_id, sp.name AS plan_name, sp.features AS plan_features
+     FROM project_memberships m JOIN projects p ON p.id = m.project_id LEFT JOIN subscription_plans sp ON sp.id = p.plan_id
      WHERE m.project_id = $1 AND m.user_id = $2`,
     [claims.pid, user.id],
     db,
   );
   if (!row || row.m_status !== 'ACTIVE')
     throw AppError.forbidden('You no longer have access to this project.', 'MEMBERSHIP_INACTIVE');
-  if (row.p_status !== 'ACTIVE' || row.expired)
-    throw AppError.forbidden('This project is not active. Contact the platform administrator.', 'PROJECT_INACTIVE');
-  const roles = await loadRoles(db, row.membership_id);
+  if (row.p_status !== 'ACTIVE') throw AppError.forbidden(expiredMessage(null, null, row.timezone), 'PROJECT_INACTIVE');
+  /* An expired subscription (or expiry date) closes the workspace until a Super Admin renews it. */
+  if (row.expired) throw AppError.forbidden(expiredMessage(row.plan_name, row.expires_at, row.timezone), 'PROJECT_INACTIVE');
+  const plan = projectPlan(row);
+  const roles = await loadRoles(db, row.membership_id, plan?.blocked);
   return {
     ...user,
     project: { id: claims.pid, code: row.code, name: row.name, slug: row.slug, timezone: row.timezone, settings: row.settings },
     membershipId: row.membership_id,
     access: new Access(roles),
+    plan,
   };
 }
 

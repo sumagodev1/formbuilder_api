@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { one, rows, withSystem, withTenant, type Db } from '../db/pool';
-import { checkSite, defaultSite, liveForms, mapRichTexts, siteAssets, SITE_LIMITS, visibleSite, type SiteConfig } from '../engine';
+import { checkSite, defaultSite, featureIncluded, liveForms, mapRichTexts, siteAssets, SITE_LIMITS, visibleSite, type SiteConfig } from '../engine';
 import { availabilityOf, FORM_COLUMNS, type FormRow } from '../forms/service';
 import { Api } from '../http/api';
 import { AppError } from '../http/errors';
@@ -96,7 +96,7 @@ async function keepVersion(db: Db, projectId: string, site: SiteConfig, by: stri
 
 /* ------------------------------------------------------------------------------------------------- workspace */
 
-api.get('/manage/website', { auth: 'staff', anyPermission: ['branding.view', 'branding.edit'], summary: 'The project website: draft, publication and settings' }, async ({ db, staff }) => {
+api.get('/manage/website', { auth: 'staff', feature: 'website', anyPermission: ['branding.view', 'branding.edit'], summary: 'The project website: draft, publication and settings' }, async ({ db, staff }) => {
   const w = await websiteRow(db, staff.project.id);
   const p = (await one<{ default_form_id: string | null; status: string; expired: boolean; settings: Record<string, unknown> }>(
     `SELECT default_form_id, status, (expires_at IS NOT NULL AND expires_at <= now()) AS expired, settings FROM projects WHERE id = $1`,
@@ -124,7 +124,7 @@ const revision = z.number().int().min(0);
 
 api.put(
   '/manage/website',
-  { auth: 'staff', permission: 'branding.edit', summary: 'Save the website draft', body: z.object({ site: z.unknown(), revision }).strict() },
+  { auth: 'staff', feature: 'website', permission: 'branding.edit', summary: 'Save the website draft', body: z.object({ site: z.unknown(), revision }).strict() },
   async ({ db, staff, body }) => {
     const site = await assertSite(db, body.site);
     const w = await websiteRow(db, staff.project.id, true);
@@ -143,7 +143,7 @@ api.put(
 
 api.post(
   '/manage/website/publish',
-  { auth: 'staff', permission: 'branding.edit', summary: 'Publish the saved draft', body: z.object({ revision }).strict() },
+  { auth: 'staff', feature: 'website', permission: 'branding.edit', summary: 'Publish the saved draft', body: z.object({ revision }).strict() },
   async ({ db, staff, body, req }) => {
     const w = await websiteRow(db, staff.project.id, true);
     if (!w) throw AppError.validation([{ field: 'body', message: 'Save the website first' }]);
@@ -158,7 +158,7 @@ api.post(
 
 api.patch(
   '/manage/website/settings',
-  { auth: 'staff', permission: 'branding.edit', summary: 'Show the website before the forms, or go straight to the default form', body: z.object({ enabled: z.boolean() }).strict() },
+  { auth: 'staff', feature: 'website', permission: 'branding.edit', summary: 'Show the website before the forms, or go straight to the default form', body: z.object({ enabled: z.boolean() }).strict() },
   async ({ db, staff, body, req }) => {
     const w = await websiteRow(db, staff.project.id, true);
     if (body.enabled && !w?.published) throw AppError.validation([{ field: 'body.enabled', message: 'Publish the website before showing it to visitors' }]);
@@ -170,7 +170,7 @@ api.patch(
 
 api.post(
   '/manage/website/reset',
-  { auth: 'staff', permission: 'branding.edit', summary: 'Start the draft again from a template (the published website stays)', body: z.object({ template: z.enum(['programme', 'blank']), revision }).strict() },
+  { auth: 'staff', feature: 'website', permission: 'branding.edit', summary: 'Start the draft again from a template (the published website stays)', body: z.object({ template: z.enum(['programme', 'blank']), revision }).strict() },
   async ({ db, staff, body, req }) => {
     const w = await websiteRow(db, staff.project.id, true);
     if ((w?.revision ?? 0) !== body.revision) throw AppError.conflict('Someone else changed the website in the meantime. Reload to see their changes.', 'REVISION_CONFLICT');
@@ -187,7 +187,7 @@ api.post(
   },
 );
 
-api.get('/manage/website/images', { auth: 'staff', anyPermission: ['branding.view', 'branding.edit'], summary: 'Pictures and documents the website may use' }, async ({ db }) =>
+api.get('/manage/website/images', { auth: 'staff', feature: 'website', anyPermission: ['branding.view', 'branding.edit'], summary: 'Pictures and documents the website may use' }, async ({ db }) =>
   ok(
     (await rows<{ id: string; kind: string; size_bytes: number; created_at: string; file_name: string | null; mime_type: string }>(`SELECT id, kind, size_bytes, created_at, file_name, mime_type FROM project_assets ORDER BY created_at DESC`, [], db)).map((a) => ({
       ...a,
@@ -198,7 +198,7 @@ api.get('/manage/website/images', { auth: 'staff', anyPermission: ['branding.vie
 
 api.post(
   '/manage/website/documents',
-  { auth: 'staff', permission: 'branding.edit', summary: 'Upload a PDF for the website (notices, downloads; max 10 MB)', multipart: { receive: singleFile(10), description: 'file' }, status: 201 },
+  { auth: 'staff', feature: 'website', permission: 'branding.edit', summary: 'Upload a PDF for the website (notices, downloads; max 10 MB)', multipart: { receive: singleFile(10), description: 'file' }, status: 201 },
   async ({ db, staff, req }) => {
     const file = uploadedFile(req);
     if (!file) throw AppError.validation([{ field: 'file', message: 'Choose a PDF' }]);
@@ -219,7 +219,7 @@ api.post(
   },
 );
 
-api.get('/manage/website/versions', { auth: 'staff', anyPermission: ['branding.view', 'branding.edit'], summary: 'Published versions of the website' }, async ({ db }) =>
+api.get('/manage/website/versions', { auth: 'staff', feature: 'website', anyPermission: ['branding.view', 'branding.edit'], summary: 'Published versions of the website' }, async ({ db }) =>
   ok(
     await rows(
       `SELECT v.id, v.version_no, v.published_at, u.name AS published_by, jsonb_array_length(v.site->'sections') AS sections
@@ -232,7 +232,7 @@ api.get('/manage/website/versions', { auth: 'staff', anyPermission: ['branding.v
 
 api.post(
   '/manage/website/versions/:id/restore',
-  { auth: 'staff', permission: 'branding.edit', summary: 'Copy a published version into the draft (publish it to make it live)', params: idParams, body: z.object({ revision }).strict() },
+  { auth: 'staff', feature: 'website', permission: 'branding.edit', summary: 'Copy a published version into the draft (publish it to make it live)', params: idParams, body: z.object({ revision }).strict() },
   async ({ db, staff, params, body, req }) => {
     const v = await one<{ site: SiteConfig; version_no: number }>(`SELECT site, version_no FROM project_website_versions WHERE id = $1`, [params.id], db);
     if (!v) throw AppError.notFound('Version not found');
@@ -254,7 +254,7 @@ api.post(
 
 api.post(
   '/manage/website/images',
-  { auth: 'staff', permission: 'branding.edit', summary: 'Upload a picture for the website (PNG, JPEG, WEBP; max 5 MB)', multipart: { receive: singleFile(5), description: 'file' }, status: 201 },
+  { auth: 'staff', feature: 'website', permission: 'branding.edit', summary: 'Upload a picture for the website (PNG, JPEG, WEBP; max 5 MB)', multipart: { receive: singleFile(5), description: 'file' }, status: 201 },
   async ({ db, staff, req }) => {
     const file = uploadedFile(req);
     if (!file) throw AppError.validation([{ field: 'file', message: 'Choose a picture' }]);
@@ -287,15 +287,19 @@ api.get(
     const slug = normaliseSlug(params.projectSlug);
     if (!/^[a-z0-9-]{1,60}$/.test(slug)) throw AppError.notFound('This page does not exist.');
     const p = await withSystem((db) =>
-      one<{ project_id: string; is_primary: boolean; slug: string; name: string; status: string; expired: boolean }>(
-        `SELECT ps.project_id, ps.is_primary, p.slug, p.name, p.status, (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired
-         FROM project_slugs ps JOIN projects p ON p.id = ps.project_id WHERE ps.slug = $1`,
+      one<{ project_id: string; is_primary: boolean; slug: string; name: string; status: string; expired: boolean; plan_features: Record<string, unknown> | null }>(
+        `SELECT ps.project_id, ps.is_primary, p.slug, p.name, p.status, (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired,
+                sp.features AS plan_features
+         FROM project_slugs ps JOIN projects p ON p.id = ps.project_id LEFT JOIN subscription_plans sp ON sp.id = p.plan_id
+         WHERE ps.slug = $1`,
         [slug],
         db,
       ),
     );
     if (!p || p.status !== 'ACTIVE' || p.expired) throw AppError.notFound('This page does not exist.');
     const redirectTo = p.is_primary ? null : `/${p.slug}`;
+    /* A plan without the website: visitors go straight to the default form. */
+    if (!featureIncluded(p.plan_features, 'website')) return ok({ mode: 'form' as const, redirectTo });
     return withTenant(p.project_id, async (db) => {
       const w = await one<{ enabled: boolean; published: SiteConfig | null }>(`SELECT enabled, published FROM project_websites WHERE project_id = $1`, [p.project_id], db);
       if (!w?.enabled || !w.published) return ok({ mode: 'form' as const, redirectTo });

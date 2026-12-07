@@ -59,7 +59,7 @@ export function layout(title: string, bodyHtml: string, brand: { name: string; c
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title></head>
 <body style="margin:0;padding:0;background:#f4f5f7">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7"><tr><td align="center" style="padding:24px 10px">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #e4e7ec;border-radius:12px;font-family:'Segoe UI',Arial,sans-serif;color:#1f2937">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #e4e7ec;border-radius:12px;font-family:Montserrat,'Segoe UI',Arial,sans-serif;color:#1f2937">
 <tr><td style="padding:18px 24px;border-bottom:3px solid ${color};font-size:17px;font-weight:600;color:${color}">${escapeHtml(brand.name)}</td></tr>
 <tr><td style="padding:22px 24px;font-size:15px;line-height:1.55">${bodyHtml}</td></tr>
 <tr><td style="padding:14px 24px;background:#f9fafb;border-top:1px solid #e4e7ec;border-radius:0 0 12px 12px;font-size:12px;color:#6b7280">This is an automated message. Please do not reply.</td></tr>
@@ -106,6 +106,34 @@ export const systemMail = {
       subject: `${projectName}: your verification code`,
       html: layout('Verification code', html, { name: projectName }),
       text: `Your verification code is ${code}. It is valid for ${minutes} minutes.`,
+    };
+  },
+  /* To a project's administrators: its subscription ends in `daysLeft` days (0: it has ended). */
+  subscriptionExpiry(
+    to: string,
+    name: string,
+    s: { projectName: string; planName: string; endsOn: string; daysLeft: number; url: string; platformName: string; supportEmail?: string | null; supportPhone?: string | null },
+  ): Mail {
+    const ended = s.daysLeft <= 0;
+    const when = ended ? `expired on ${s.endsOn}` : `expires on ${s.endsOn} (in ${s.daysLeft} ${s.daysLeft === 1 ? 'day' : 'days'})`;
+    const contact = [s.supportEmail, s.supportPhone].filter(Boolean).join(' · ');
+    const contactHtml = contact ? `<p>Contact the platform administrator: <b>${escapeHtml(contact)}</b>.</p>` : '<p>Contact the platform administrator to renew it.</p>';
+    const after = ended
+      ? 'The workspace and the public forms of the project are closed until the subscription is renewed.'
+      : 'When it expires, the workspace and the public forms of the project close until the subscription is renewed.';
+    const html = `<p>Hello ${escapeHtml(name)},</p><p>The <b>${escapeHtml(s.planName)}</b> subscription of <b>${escapeHtml(s.projectName)}</b> ${escapeHtml(when)}.</p><p>${after}</p>${contactHtml}${ended ? '' : button(s.url, 'Open the subscription')}`;
+    return {
+      to,
+      subject: ended ? `${s.projectName}: your subscription has expired` : `${s.projectName}: your subscription expires in ${s.daysLeft} ${s.daysLeft === 1 ? 'day' : 'days'}`,
+      html: layout(ended ? 'Subscription expired' : 'Subscription expiring', html, { name: s.platformName }),
+      text: [
+        `Hello ${name},`,
+        '',
+        `The ${s.planName} subscription of ${s.projectName} ${when}.`,
+        after,
+        contact ? `Contact the platform administrator: ${contact}.` : 'Contact the platform administrator to renew it.',
+        ...(ended ? [] : ['', s.url]),
+      ].join('\n'),
     };
   },
   resumeLink(to: string, projectName: string, formName: string, url: string): Mail {
