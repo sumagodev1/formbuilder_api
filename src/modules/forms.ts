@@ -13,7 +13,7 @@ import { formSlug, suggestSlug } from '../lib/slug';
 import { idParams, optionalText, text, uuid } from '../lib/text';
 import { formLink } from '../notifications/service';
 import { appearanceFields } from '../forms/appearance';
-import { audit, staffActor } from '../services/audit';
+import { audit, sameValue, staffActor } from '../services/audit';
 import { smsConfigured } from '../services/sms';
 import { zodDetails } from '../http/middleware';
 import { env } from '../config/env';
@@ -268,6 +268,43 @@ api.patch(
     if (opens && closes && closes <= opens) throw AppError.validation([{ field: 'body.closesLocal', message: 'The closing time must be after the opening time' }]);
     if (body.hardCap !== undefined && body.hardCap !== null && body.targetCount !== undefined && body.targetCount !== null && body.hardCap < body.targetCount)
       throw AppError.validation([{ field: 'body.hardCap', message: 'The hard cap is below the target' }]);
+    /* The form's settings after the change; the page sends them all, the activity log names only those that changed. */
+    const next: Record<string, unknown> = {
+      name: body.name ?? f.name,
+      description: body.description !== undefined ? body.description : f.description,
+      authMode: body.authMode ?? f.auth_mode,
+      timezone: tz,
+      opensLocal: opens,
+      closesLocal: closes,
+      targetCount: body.targetCount !== undefined ? body.targetCount : f.target_count,
+      hardCap: body.hardCap !== undefined ? body.hardCap : f.hard_cap,
+      graceMinutes: body.graceMinutes ?? f.grace_minutes,
+      allowDraftViewAfterClose: body.allowDraftViewAfterClose ?? f.allow_draft_view_after_close,
+      allowEditAfterSubmit: body.allowEditAfterSubmit ?? f.allow_edit_after_submit,
+      allowMultiple: body.allowMultiple ?? f.allow_multiple,
+      applicationPrefix: body.applicationPrefix ?? f.application_prefix,
+      messages: body.messages ? stripNull({ ...f.messages, ...body.messages }) : f.messages,
+      branding,
+    };
+    const was: Record<string, unknown> = {
+      name: f.name,
+      description: f.description,
+      authMode: f.auth_mode,
+      timezone: f.timezone,
+      opensLocal: f.opens_at,
+      closesLocal: f.closes_at,
+      targetCount: f.target_count,
+      hardCap: f.hard_cap,
+      graceMinutes: f.grace_minutes,
+      allowDraftViewAfterClose: f.allow_draft_view_after_close,
+      allowEditAfterSubmit: f.allow_edit_after_submit,
+      allowMultiple: f.allow_multiple,
+      applicationPrefix: f.application_prefix,
+      messages: f.messages,
+      branding: f.branding,
+    };
+    const inOrder = (v: unknown) => (v && typeof v === 'object' && !(v instanceof Date) ? sorted(v as Record<string, unknown>) : v);
+    const changed = Object.keys(next).filter((k) => !sameValue(inOrder(was[k]), inOrder(next[k])));
     await db.query(
       `UPDATE forms SET name = $2, description = $3, auth_mode = $4, timezone = $5, opens_at = $6, closes_at = $7,
          target_count = $8, hard_cap = $9, grace_minutes = $10, allow_draft_view_after_close = $11, allow_edit_after_submit = $12,
@@ -277,20 +314,20 @@ api.patch(
        WHERE id = $1`,
       [
         f.id,
-        body.name ?? f.name,
-        body.description !== undefined ? body.description : f.description,
-        body.authMode ?? f.auth_mode,
+        next.name,
+        next.description,
+        next.authMode,
         tz,
         opens,
         closes,
-        body.targetCount !== undefined ? body.targetCount : f.target_count,
-        body.hardCap !== undefined ? body.hardCap : f.hard_cap,
-        body.graceMinutes ?? f.grace_minutes,
-        body.allowDraftViewAfterClose ?? f.allow_draft_view_after_close,
-        body.allowEditAfterSubmit ?? f.allow_edit_after_submit,
-        body.allowMultiple ?? f.allow_multiple,
-        body.applicationPrefix ?? f.application_prefix,
-        JSON.stringify(body.messages ? stripNull({ ...f.messages, ...body.messages }) : f.messages),
+        next.targetCount,
+        next.hardCap,
+        next.graceMinutes,
+        next.allowDraftViewAfterClose,
+        next.allowEditAfterSubmit,
+        next.allowMultiple,
+        next.applicationPrefix,
+        JSON.stringify(next.messages),
         JSON.stringify(branding),
         staff.id,
       ],
@@ -301,7 +338,7 @@ api.patch(
       resource: 'form',
       resourceId: f.id,
       actor: staffActor(staff),
-      details: { changed: Object.keys(body), opensAt: opens?.toISOString() ?? null, closesAt: closes?.toISOString() ?? null, hardCap: body.hardCap, targetCount: body.targetCount },
+      details: { changed, opensAt: opens?.toISOString() ?? null, closesAt: closes?.toISOString() ?? null, hardCap: next.hardCap, targetCount: next.targetCount },
     });
     return ok(await detail(db, f.id), 'Settings saved');
   },

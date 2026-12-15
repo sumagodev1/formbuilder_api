@@ -130,7 +130,7 @@ describe('platform settings', () => {
   it('Super Admins set the name, colours and support contact; everyone reads them; nothing else is accepted', async () => {
     const root = await superAdmin();
     const p = await createProject(root);
-    expect((await call('get', '/public/platform')).body.data).toMatchObject({ name: 'Forms Platform', primaryColor: '#b5551c' });
+    expect((await call('get', '/public/platform')).body.data).toMatchObject({ name: 'Forms Platform', primaryColor: '#4f46e5' });
     expect((await call('put', '/platform/settings', p.token).send({ name: 'X' })).status).toBe(401);
     expect((await call('put', '/platform/settings', root).send({ primaryColor: 'red' })).status).toBe(422);
     /* The logo letters were removed: an old client sending them is refused. */
@@ -138,9 +138,9 @@ describe('platform settings', () => {
     expect((await call('put', '/platform/settings', root).send({ css: 'x' })).status).toBe(422);
     const saved = await call('put', '/platform/settings', root).send({ name: 'Skill Portal', primaryColor: '#0f766e', supportEmail: 'help@example.test', loginNote: 'Ask your programme office for an account.' });
     expect(saved.status).toBe(200);
-    expect((await call('get', '/public/platform')).body.data).toMatchObject({ name: 'Skill Portal', primaryColor: '#0f766e', accentColor: '#e88c2c', supportEmail: 'help@example.test' });
+    expect((await call('get', '/public/platform')).body.data).toMatchObject({ name: 'Skill Portal', primaryColor: '#0f766e', accentColor: '#0284c7', supportEmail: 'help@example.test' });
     /* Cleared values fall back to the defaults. */
-    await call('put', '/platform/settings', root).send({ supportEmail: null, name: 'Forms Platform', primaryColor: '#b5551c', loginNote: null });
+    await call('put', '/platform/settings', root).send({ supportEmail: null, name: 'Forms Platform', primaryColor: '#4f46e5', loginNote: null });
     expect((await call('get', '/public/platform')).body.data).toMatchObject({ name: 'Forms Platform', supportEmail: null, loginNote: null });
   });
 });

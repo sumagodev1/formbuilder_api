@@ -85,12 +85,19 @@ export function checkValue(f: FieldDef, raw: unknown, ctx: CheckContext): ValueR
         if (s.length > 254 || !EMAIL_RE.test(s)) return say(`${label} must be a valid email address`);
       } else if (f.type === 'phone') {
         s = normalisePhone(s);
-        if (!PHONE_RE.test(s)) return say(`${label} must be a valid phone number`);
+        if (!PHONE_RE.test(s)) return say(`${label} must be a valid phone number (digits only, 7 to 15)`);
+        /* A phone number's lengths count its digits, not the + of a country code. */
+        const digits = s.replace(/\D/g, '').length;
+        if (v.minLength !== undefined && v.minLength === v.maxLength && digits !== v.minLength) return say(`${label} must have exactly ${v.minLength} digits`);
+        if (v.minLength !== undefined && digits < v.minLength) return say(`${label} must have at least ${v.minLength} digits`);
+        if (v.maxLength !== undefined && digits > v.maxLength) return say(`${label} must have at most ${v.maxLength} digits`);
       } else if (f.type === 'url') {
         if (s.length > 2000 || !URL_RE.test(s)) return say(`${label} must be a web address starting with http:// or https://`);
       }
-      if (v.minLength !== undefined && s.length < v.minLength) return say(`${label} must be at least ${v.minLength} characters`);
-      if (v.maxLength !== undefined && s.length > v.maxLength) return say(`${label} must be at most ${v.maxLength} characters`);
+      if (f.type !== 'phone') {
+        if (v.minLength !== undefined && s.length < v.minLength) return say(`${label} must be at least ${v.minLength} characters`);
+        if (v.maxLength !== undefined && s.length > v.maxLength) return say(`${label} must be at most ${v.maxLength} characters`);
+      }
       if (v.pattern) {
         if (s.length > PATTERN_INPUT_MAX || !matchesPattern(v.pattern, s))
           return { value: null, error: v.patternMessage || v.message || `${label} is not in the expected format` };

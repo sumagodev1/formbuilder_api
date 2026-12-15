@@ -302,6 +302,8 @@ export function schemaIssues(schema: FormSchema, envr: CheckEnv): SchemaIssue[] 
       if (problem) add(`${path}.validation.pattern`, `${name}: ${problem}`);
     }
     if (v.minLength !== undefined && v.maxLength !== undefined && v.minLength > v.maxLength) add(`${path}.validation`, `${name}: minimum length is above the maximum`);
+    /* A phone number has 7 to 15 digits: limits outside that can never be met. */
+    if (f.type === 'phone' && ((v.minLength ?? 7) > 15 || (v.maxLength ?? 15) < 7)) add(`${path}.validation`, `${name}: a phone number has 7 to 15 digits`);
     if (v.min !== undefined && v.max !== undefined && v.min > v.max) add(`${path}.validation`, `${name}: minimum is above the maximum`);
     if (v.minDate && v.maxDate && v.minDate > v.maxDate) add(`${path}.validation`, `${name}: earliest date is after the latest date`);
     if (v.minAge !== undefined && v.maxAge !== undefined && v.minAge > v.maxAge) add(`${path}.validation`, `${name}: minimum age is above the maximum`);

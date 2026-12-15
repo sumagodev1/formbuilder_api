@@ -1,9 +1,9 @@
 import yazl from 'yazl';
 
 /*
- * CSV and a minimal XLSX (Office Open XML) writer: one sheet of text cells (inline strings), a bold header row. Every
- * cell is text: a value starting with = + - @, a tab or a carriage return is prefixed with an apostrophe so that no
- * spreadsheet ever runs it as a formula (CSV / formula injection).
+ * CSV and a minimal XLSX (Office Open XML) writer: one sheet of text cells (inline strings), a bold header row. A cell is
+ * text (a column marked numeric holds plain numbers as numbers): a value starting with = + - @, a tab or a carriage return
+ * is prefixed with an apostrophe so that no spreadsheet ever runs it as a formula (CSV / formula injection).
  */
 const CRLF = String.fromCharCode(13, 10);
 const DANGEROUS = /^[=+\-@\t\r]/;
@@ -34,10 +34,16 @@ function column(n: number): string {
   return s;
 }
 
-export function toXlsx(header: string[], body: string[][], sheetName = 'Applications'): Promise<Buffer> {
+const NUMBER = /^-?\d{1,15}(\.\d{1,6})?$/;
+
+export function toXlsx(header: string[], body: string[][], sheetName = 'Applications', numeric: boolean[] = []): Promise<Buffer> {
   const rowXml = (cells: string[], r: number, style: number) =>
     `<row r="${r}">${cells
-      .map((v, c) => `<c r="${column(c)}${r}" t="inlineStr"${style ? ` s="${style}"` : ''}><is><t xml:space="preserve">${xml(safeCell(v ?? ''))}</t></is></c>`)
+      .map((v, c) =>
+        !style && numeric[c] && NUMBER.test(v ?? '')
+          ? `<c r="${column(c)}${r}"><v>${v}</v></c>`
+          : `<c r="${column(c)}${r}" t="inlineStr"${style ? ` s="${style}"` : ''}><is><t xml:space="preserve">${xml(safeCell(v ?? ''))}</t></is></c>`,
+      )
       .join('')}</row>`;
   const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${[rowXml(header, 1, 1), ...body.map((r, i) => rowXml(r, i + 2, 0))].join('')}</sheetData></worksheet>`;

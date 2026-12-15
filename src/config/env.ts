@@ -109,6 +109,9 @@ const schema = z.object({
   JOBS_ENABLED: flag(true),
   JOBS_INTERVAL_SECONDS: z.coerce.number().int().min(5).max(3600).default(30),
   EXPORT_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+  /* PDF exports: a TrueType font covering Latin and the other scripts of the data (without one, Latin letters only). */
+  PDF_FONT_FILE: blank(z.string().optional()),
+  PDF_FONT_BOLD_FILE: blank(z.string().optional()),
   /* Uploads of a draft that no answer refers to are removed after this many hours. */
   ABANDONED_UPLOAD_HOURS: z.coerce.number().int().min(1).max(720).default(48),
   RESUME_TOKEN_DAYS: z.coerce.number().int().min(1).max(365).default(30),

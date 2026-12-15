@@ -60,3 +60,18 @@ export const platformActor = (a: { id: string; name: string; email: string }): A
   label: `${a.name} <${a.email}> (platform)`,
 });
 export const SYSTEM: Actor = { kind: 'SYSTEM', id: null, label: 'System' };
+
+/*
+ * Whether a field kept its value, for the list of what a change changed: null, undefined and '' are all empty, a number
+ * and its text are the same (prices come back from the database as text), lists and objects compare by content.
+ */
+export function sameValue(a: unknown, b: unknown): boolean {
+  const norm = (v: unknown): string => {
+    if (v === null || v === undefined || v === '') return '';
+    if (v instanceof Date) return v.toISOString();
+    if (typeof v === 'number' || (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v))) return String(Number(v));
+    if (typeof v === 'object') return JSON.stringify(v);
+    return String(v);
+  };
+  return norm(a) === norm(b);
+}

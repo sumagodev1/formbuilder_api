@@ -41,6 +41,7 @@ export const config = {
   uploads: { maxMb: env.UPLOAD_MAX_MB, abandonedHours: env.ABANDONED_UPLOAD_HOURS },
   jobs: { enabled: env.JOBS_ENABLED && !env.isTest, intervalSeconds: env.JOBS_INTERVAL_SECONDS },
   exportTtlHours: env.EXPORT_TTL_HOURS,
+  pdfFont: { regular: env.PDF_FONT_FILE, bold: env.PDF_FONT_BOLD_FILE },
   resumeTokenDays: env.RESUME_TOKEN_DAYS,
   invitationHours: 72,
   resetMinutes: 30,

@@ -5,7 +5,7 @@ import { Api } from '../http/api';
 import { AppError } from '../http/errors';
 import { created, ok } from '../http/respond';
 import { idParams, optionalText, text, uuid } from '../lib/text';
-import { audit, platformActor } from '../services/audit';
+import { audit, platformActor, sameValue } from '../services/audit';
 
 /*
  * Subscription plans, kept by Super Admins: what each plan gives (limits, modules), what it costs, how long it lasts and
@@ -112,6 +112,17 @@ async function nameTaken(db: Db, name: string, id: string | null) {
   if (r) throw AppError.validation([{ field: 'body.name', message: 'Another plan has this name' }]);
 }
 
+/* The fields a change really changes: the form sends them all, the activity list names only these. */
+function changedFields(body: Partial<z.infer<typeof planFields>> & { status?: PlanStatus }, before: PlanRow): string[] {
+  const was = before as unknown as Record<string, unknown>;
+  return Object.keys(body).filter((k) => {
+    if (k === 'features') return !sameValue(allFeatures(before.features), allFeatures({ ...before.features, ...body.features }));
+    const col = COLUMNS[k];
+    const stored = col ? columnValues({ [k]: (body as Record<string, unknown>)[k] } as never, null)[0] : undefined;
+    return !col || !sameValue(was[col], stored?.[1]);
+  });
+}
+
 /* The values to store for the fields given (reminder days put in order, the price to cents). */
 function columnValues(body: Partial<z.infer<typeof planFields>> & { status?: PlanStatus }, current: Record<string, unknown> | null): [string, unknown][] {
   const out: [string, unknown][] = [];
@@ -187,7 +198,7 @@ api.patch(
       resource: 'subscription_plan',
       resourceId: params.id,
       actor: platformActor(admin),
-      details: { changed: Object.keys(body), projects: before.projects, ...(to ? { from: before.status, to: body.status } : {}) },
+      details: { name: body.name ?? before.name, ...(body.name !== undefined && body.name !== before.name ? { nameBefore: before.name } : {}), changed: changedFields(body, before), projects: before.projects, ...(to ? { from: before.status, to: body.status } : {}) },
     });
     return ok(planOut(await planById(db, params.id)), to?.message ?? 'Plan updated');
   },

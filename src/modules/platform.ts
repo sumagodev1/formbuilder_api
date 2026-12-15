@@ -13,7 +13,7 @@ import { hashPassword, passwordMatches, passwordSchema } from '../lib/passwords'
 import { projectSlug, suggestSlug } from '../lib/slug';
 import { color, email, idParams, optionalPhone, optionalText, personName, text, uuid } from '../lib/text';
 import { signToken } from '../lib/tokens';
-import { audit, platformActor } from '../services/audit';
+import { audit, platformActor, sameValue } from '../services/audit';
 import { sendMail, systemMail } from '../services/mailer';
 import { LIMIT_COLUMNS, PLAN_JOIN, subscriptionOf } from '../subscriptions/plans';
 
@@ -115,7 +115,9 @@ api.post(
       const match = await passwordMatches(body.password, a?.password_hash);
       if (!a || a.status !== 'ACTIVE' || a.locked || !match) {
         if (a && !a.locked) await loginAttempt(sys, a.id, false);
-        await audit(sys, req, { projectId: null, action: 'platform.login_failed', resource: 'platform_admin', resourceId: a?.id ?? null, actor: { kind: 'PLATFORM', id: a?.id ?? null } });
+        /* Why it failed, for the activity list; never what was typed. */
+        const reason = !a ? 'UNKNOWN_ACCOUNT' : a.locked ? 'LOCKED' : a.status !== 'ACTIVE' ? 'INACTIVE' : 'WRONG_PASSWORD';
+        await audit(sys, req, { projectId: null, action: 'platform.login_failed', resource: 'platform_admin', resourceId: a?.id ?? null, actor: { kind: 'PLATFORM', id: a?.id ?? null }, details: { reason } });
         return { error: a?.locked ? 'Too many failed attempts. Try again later.' : WRONG } as const;
       }
       await loginAttempt(sys, a.id, true);
@@ -159,23 +161,33 @@ api.post(
 
 /* ---------------------------------------------------------------------------------------------------- dashboard */
 
+/*
+ * The groups of projects the dashboard counts, as conditions on projects `p`. The project list filters by the same
+ * conditions (scope), so a dashboard card opens exactly the projects it counted.
+ */
+const PROJECT_SCOPES = {
+  active: `p.status = 'ACTIVE' AND (p.expires_at IS NULL OR p.expires_at > now())`,
+  inactive: `(p.status <> 'ACTIVE' OR (p.expires_at IS NOT NULL AND p.expires_at <= now()))`,
+  expiring: `p.plan_id IS NOT NULL AND p.expires_at > now() AND p.expires_at <= now() + interval '30 days'`,
+} as const;
+
 api.get('/platform/dashboard', { auth: 'platform', summary: 'Platform totals' }, async ({ db }) => {
   const totals = await one(
     `SELECT (SELECT count(*) FROM projects) AS projects,
-            (SELECT count(*) FROM projects WHERE status = 'ACTIVE' AND (expires_at IS NULL OR expires_at > now())) AS active_projects,
-            (SELECT count(*) FROM projects WHERE status <> 'ACTIVE' OR (expires_at IS NOT NULL AND expires_at <= now())) AS inactive_projects,
+            (SELECT count(*) FROM projects p WHERE ${PROJECT_SCOPES.active}) AS active_projects,
+            (SELECT count(*) FROM projects p WHERE ${PROJECT_SCOPES.inactive}) AS inactive_projects,
             (SELECT count(*) FROM forms WHERE state = 'PUBLISHED') AS published_forms,
             (SELECT count(*) FROM applications WHERE status = 'SUBMITTED' AND deleted_at IS NULL) AS submissions,
             (SELECT count(*) FROM applications WHERE status = 'DRAFT' AND deleted_at IS NULL) AS drafts,
             (SELECT count(*) FROM users WHERE status = 'ACTIVE') AS staff_users,
             (SELECT count(*) FROM applications WHERE status = 'SUBMITTED' AND submitted_at > now() - interval '7 days') AS submissions_7d,
-            (SELECT count(*) FROM projects WHERE plan_id IS NOT NULL AND expires_at > now() AND expires_at <= now() + interval '30 days') AS expiring_30d,
+            (SELECT count(*) FROM projects p WHERE ${PROJECT_SCOPES.expiring}) AS expiring_30d,
             (SELECT count(*) FROM subscription_plans WHERE status = 'ACTIVE') AS plans`,
     [],
     db,
   );
   const top = await rows(
-    `SELECT p.id, p.name, p.code, p.status,
+    `SELECT p.id, p.name, p.code, p.status, (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired,
             count(a.id) FILTER (WHERE a.status = 'SUBMITTED' AND a.deleted_at IS NULL) AS submissions,
             count(a.id) FILTER (WHERE a.status = 'DRAFT' AND a.deleted_at IS NULL) AS drafts,
             max(a.updated_at) AS last_activity
@@ -219,7 +231,26 @@ api.get('/platform/slug-suggestion', { auth: 'platform', summary: 'Suggest a pub
   return ok({ slug });
 });
 
-const projectsQuery = listQuery(['created_at', 'name', 'code', 'status'] as const).extend({ status: z.enum(['ACTIVE', 'INACTIVE', 'ARCHIVED']).optional() });
+/*
+ * The status of a project as the console shows it, exactly one each. Inactive and archived are set by a Super Admin and
+ * win over the expiry; an active project whose expiry has passed is expired (closed until renewed). ACTIVE is the
+ * dashboard's active scope; EXPIRED, INACTIVE and ARCHIVED together are its inactive scope.
+ */
+const PROJECT_STATUSES = {
+  ACTIVE: PROJECT_SCOPES.active,
+  EXPIRED: `p.status = 'ACTIVE' AND p.expires_at IS NOT NULL AND p.expires_at <= now()`,
+  INACTIVE: `p.status = 'INACTIVE'`,
+  ARCHIVED: `p.status = 'ARCHIVED'`,
+} as const;
+
+const projectsQuery = listQuery(['created_at', 'name', 'code', 'status'] as const).extend({
+  /* ACTIVE: active and not expired; EXPIRED: active but past its expiry; INACTIVE and ARCHIVED whatever the expiry. */
+  status: z.enum(['ACTIVE', 'EXPIRED', 'INACTIVE', 'ARCHIVED']).optional(),
+  /* One of the groups the dashboard counts (active and not expired, inactive or expired, plan expiring in 30 days). */
+  scope: z.enum(['active', 'inactive', 'expiring']).optional(),
+  /* A subscription plan's id, or "none": the projects without a plan. */
+  planId: z.union([z.literal('none'), uuid('Plan')]).optional(),
+});
 
 api.get('/platform/projects', { auth: 'platform', summary: 'Projects with their usage', query: projectsQuery }, async ({ db, query }) => {
   const where: string[] = [];
@@ -228,9 +259,13 @@ api.get('/platform/projects', { auth: 'platform', summary: 'Projects with their 
     params.push(contains(query.search));
     where.push(`(p.name ILIKE $${params.length} OR p.code ILIKE $${params.length} OR p.slug ILIKE $${params.length})`);
   }
-  if (query.status) {
-    params.push(query.status);
-    where.push(`p.status = $${params.length}`);
+  /* Fixed conditions, chosen by an enum: no client text reaches the SQL. */
+  if (query.status) where.push(`(${PROJECT_STATUSES[query.status]})`);
+  if (query.scope) where.push(`(${PROJECT_SCOPES[query.scope]})`);
+  if (query.planId === 'none') where.push('p.plan_id IS NULL');
+  else if (query.planId) {
+    params.push(query.planId);
+    where.push(`p.plan_id = $${params.length}`);
   }
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const total = (await one<{ n: number }>(`SELECT count(*) AS n FROM projects p ${w}`, params, db))!.n;
@@ -346,8 +381,21 @@ api.patch(
       .strict(),
   },
   async ({ db, admin, params, body, req }) => {
-    const before = await one<{ status: string; slug: string; timezone: string; expires_at: Date | null; plan_id: string | null }>(
-      `SELECT status, slug, timezone, expires_at, plan_id FROM projects WHERE id = $1 FOR UPDATE`,
+    const before = await one<{
+      name: string;
+      description: string | null;
+      status: string;
+      slug: string;
+      timezone: string;
+      expires_at: Date | null;
+      plan_id: string | null;
+      max_submissions: number | null;
+      max_users: number | null;
+      max_storage_mb: number | null;
+      max_forms: number | null;
+    }>(
+      `SELECT name, description, status, slug, timezone, expires_at, plan_id, max_submissions, max_users, max_storage_mb, max_forms
+       FROM projects WHERE id = $1 FOR UPDATE`,
       [params.id],
       db,
     );
@@ -384,16 +432,45 @@ api.patch(
     }
     if (sets.length) await db.query(`UPDATE projects SET ${sets.join(', ')} WHERE id = $1`, values);
     if (body.slug && body.slug !== before.slug) await changeProjectSlug(db, params.id, body.slug);
-    const changed = Object.keys(body);
+    /* The form sends every field: the activity list names only those whose value changed. */
+    const was: Record<string, unknown> = {
+      name: before.name,
+      description: before.description,
+      status: before.status,
+      timezone: before.timezone,
+      slug: before.slug,
+      maxSubmissions: before.max_submissions,
+      maxUsers: before.max_users,
+      maxStorageMb: before.max_storage_mb,
+      maxForms: before.max_forms,
+      planId: before.plan_id,
+    };
+    const expiryChanged = expiresAt !== undefined && (expiresAt?.getTime() ?? null) !== (before.expires_at?.getTime() ?? null);
+    const changed = Object.keys(body).filter((k) => k in was && !sameValue(was[k], (body as Record<string, unknown>)[k]));
+    if (expiryChanged) changed.push('expiresAt');
     const action = body.status && body.status !== before.status ? `project.${body.status.toLowerCase()}` : planChanged ? 'project.plan_changed' : 'project.updated';
-    await audit(db, req, { projectId: params.id, action, resource: 'project', resourceId: params.id, actor: platformActor(admin), details: { changed, statusBefore: before.status, ...(planChanged ? { planBefore: before.plan_id, plan: plan?.name ?? null } : {}) } });
+    await audit(db, req, {
+      projectId: params.id,
+      action,
+      resource: 'project',
+      resourceId: params.id,
+      actor: platformActor(admin),
+      details: {
+        changed,
+        statusBefore: before.status,
+        ...(planChanged ? { planBefore: before.plan_id, plan: plan?.name ?? null } : {}),
+        ...(expiryChanged ? { expiresBefore: before.expires_at, expiresAt } : {}),
+      },
+    });
     return ok(await projectDetail(db, params.id), 'Project updated');
   },
 );
 
 api.delete('/platform/projects/:id', { auth: 'platform', summary: 'Delete an empty project permanently', params: idParams }, async ({ db, admin, params, req }) => {
+  /* The project's name is kept in the record: the project itself is gone. */
+  const gone = await one<{ name: string; code: string }>(`SELECT name, code FROM projects WHERE id = $1`, [params.id], db);
   await deleteProject(db, params.id);
-  await audit(db, req, { projectId: null, action: 'project.deleted', resource: 'project', resourceId: params.id, actor: platformActor(admin) });
+  await audit(db, req, { projectId: null, action: 'project.deleted', resource: 'project', resourceId: params.id, actor: platformActor(admin), details: gone ? { name: gone.name, code: gone.code } : undefined });
   return ok(null, 'Project deleted');
 });
 
@@ -502,9 +579,9 @@ api.patch(
 export const PLATFORM_DEFAULTS = {
   name: 'Forms Platform',
   tagline: 'Registrations, admissions and applications — configured, not coded',
-  primaryColor: '#b5551c',
-  accentColor: '#e88c2c',
-  sidebarColor: '#3f1b06',
+  primaryColor: '#4f46e5',
+  accentColor: '#0284c7',
+  sidebarColor: '#1e1b4b',
   supportEmail: null as string | null,
   supportPhone: null as string | null,
   landingHeadline: null as string | null,
@@ -537,7 +614,11 @@ api.put('/platform/settings', { auth: 'platform', summary: 'Change the platform 
   const current = (await one<{ settings: Record<string, unknown> }>(`SELECT settings FROM platform_settings WHERE id FOR UPDATE`, [], db))?.settings ?? {};
   const next = Object.fromEntries(Object.entries({ ...current, ...body }).filter(([, v]) => v !== null && v !== undefined && v !== ''));
   await db.query(`INSERT INTO platform_settings (id, settings, updated_by) VALUES (true, $1, $2) ON CONFLICT (id) DO UPDATE SET settings = EXCLUDED.settings, updated_at = now(), updated_by = EXCLUDED.updated_by`, [JSON.stringify(next), admin.id]);
-  await audit(db, req, { projectId: null, action: 'platform.settings_changed', resource: 'platform', resourceId: null, actor: platformActor(admin), details: { fields: Object.keys(body) } });
+  /* The page sends every field: the activity list names only those whose value changed (a default counts as set). */
+  const was: Record<string, unknown> = { ...PLATFORM_DEFAULTS, ...current };
+  const now: Record<string, unknown> = { ...PLATFORM_DEFAULTS, ...next };
+  const fields = Object.keys(body).filter((k) => !sameValue(was[k], now[k]));
+  await audit(db, req, { projectId: null, action: 'platform.settings_changed', resource: 'platform', resourceId: null, actor: platformActor(admin), details: { fields } });
   return ok(await readPlatform(db), 'Platform settings saved');
 });
 
@@ -575,16 +656,78 @@ api.patch(
   },
 );
 
+/* The kinds of activity the list filters by (the page offers the same ones). */
+const ACTIVITY_KINDS = {
+  signins: `l.action IN ('platform.login', 'platform.login_failed', 'platform.password_changed')`,
+  failed: `l.action = 'platform.login_failed'`,
+  projects: `l.action LIKE 'project.%' AND l.action NOT LIKE 'project.admin\\_%'`,
+  project_admins: `l.action LIKE 'project.admin\\_%'`,
+  plans: `l.action LIKE 'plan.%'`,
+  super_admins: `l.action LIKE 'platform.admin\\_%'`,
+  settings: `l.action = 'platform.settings_changed'`,
+} as const;
+
+/*
+ * Each record with the names of what it is about, as they are now: the Super Admin, administrator or plan it concerns,
+ * a new project's first administrator, and the plan a project had before. A name recorded in the details (a deleted
+ * plan or project) is in the details.
+ */
+const ACTIVITY_FROM = `
+  FROM audit_logs l
+  LEFT JOIN projects p ON p.id = l.project_id
+  LEFT JOIN platform_admins pa ON l.resource = 'platform_admin' AND pa.id::text = l.resource_id
+  LEFT JOIN users u ON u.id::text = CASE l.resource WHEN 'user' THEN l.resource_id WHEN 'membership' THEN l.details->>'userId' END
+  LEFT JOIN subscription_plans sp ON l.resource = 'subscription_plan' AND sp.id::text = l.resource_id
+  LEFT JOIN users au ON l.action = 'project.created' AND au.id::text = l.details->>'adminUserId'
+  LEFT JOIN subscription_plans pb ON pb.id::text = l.details->>'planBefore'`;
+
 api.get(
   '/platform/audit',
-  { auth: 'platform', summary: 'Platform activity (actions of Super Admins)', query: listQuery(['created_at'] as const) },
+  {
+    auth: 'platform',
+    summary: 'Platform activity (actions of Super Admins), newest first; by kind, Super Admin, time and text',
+    query: listQuery(['created_at'] as const).extend({
+      kind: z.enum(Object.keys(ACTIVITY_KINDS) as [keyof typeof ACTIVITY_KINDS, ...(keyof typeof ACTIVITY_KINDS)[]]).optional(),
+      adminId: uuid('Super Admin').optional(),
+      /* From (inclusive) and to (exclusive): moments, so the page decides in which time zone a day starts. */
+      from: z.string().datetime({ offset: true }).optional(),
+      to: z.string().datetime({ offset: true }).optional(),
+    }),
+  },
   async ({ db, query }) => {
-    const total = (await one<{ n: number }>(`SELECT count(*) AS n FROM audit_logs WHERE actor_kind = 'PLATFORM'`, [], db))!.n;
+    const where = [`l.actor_kind = 'PLATFORM'`];
+    const params: unknown[] = [];
+    if (query.kind) where.push(`(${ACTIVITY_KINDS[query.kind]})`);
+    if (query.adminId) {
+      /* A failed sign-in has no one signed in: it counts for the account it was tried on. */
+      params.push(query.adminId);
+      where.push(`(l.actor_id = $${params.length} OR (l.action = 'platform.login_failed' AND l.resource_id = $${params.length}::text))`);
+    }
+    if (query.from) {
+      params.push(query.from);
+      where.push(`l.created_at >= $${params.length}`);
+    }
+    if (query.to) {
+      params.push(query.to);
+      where.push(`l.created_at < $${params.length}`);
+    }
+    if (query.search) {
+      params.push(contains(query.search));
+      const n = `$${params.length}`;
+      where.push(
+        `(l.actor_label ILIKE ${n} OR p.name ILIKE ${n} OR p.code ILIKE ${n} OR pa.name ILIKE ${n} OR pa.email ILIKE ${n} OR u.name ILIKE ${n} OR u.email ILIKE ${n}
+          OR sp.name ILIKE ${n} OR l.details->>'name' ILIKE ${n} OR l.ip ILIKE ${n})`,
+      );
+    }
+    const w = where.join(' AND ');
+    const total = (await one<{ n: number }>(`SELECT count(*)::int AS n ${ACTIVITY_FROM} WHERE ${w}`, params, db))!.n;
     const list = await rows(
-      `SELECT l.id, l.project_id, p.name AS project_name, l.actor_label, l.action, l.resource, l.resource_id, l.details, l.ip, l.created_at
-       FROM audit_logs l LEFT JOIN projects p ON p.id = l.project_id
-       WHERE l.actor_kind = 'PLATFORM' ORDER BY l.created_at DESC, l.id DESC LIMIT ${query.limit} OFFSET ${offset(query)}`,
-      [],
+      `SELECT l.id, l.project_id, p.name AS project_name, l.actor_id, l.actor_label, l.action, l.resource, l.resource_id, l.details, l.ip, l.user_agent, l.created_at,
+              COALESCE(pa.name, u.name, sp.name) AS target_name, COALESCE(pa.email, u.email) AS target_email,
+              au.name AS admin_name, au.email AS admin_email, pb.name AS plan_before_name
+       ${ACTIVITY_FROM}
+       WHERE ${w} ORDER BY l.created_at DESC, l.id DESC LIMIT ${query.limit} OFFSET ${offset(query)}`,
+      params,
       db,
     );
     return ok(list, 'Activity', pageMeta(query, total));

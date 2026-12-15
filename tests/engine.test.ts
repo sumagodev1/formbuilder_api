@@ -192,3 +192,43 @@ describe('schema checks', () => {
     expect(patternProblem('[')).toMatch(/not a valid/);
   });
 });
+
+describe('phone and number checks', () => {
+  const one = (field: FormSchema['pages'][number]['sections'][number]['fields'][number]): FormSchema => ({ schemaVersion: 1, pages: [{ id: 'p', title: 'P', sections: [{ id: 's', fields: [field] }] }] });
+  const errorOf = (s: FormSchema, value: unknown) => checkAnswers(s, { x: value }, { ctx, scope: { kind: 'all' } }).errors.x;
+
+  it('a phone field with 10 digits as both limits takes exactly 10 digits, written any usual way', () => {
+    const s = one({ id: 'a', key: 'x', type: 'phone', label: 'Mobile', validation: { minLength: 10, maxLength: 10 } });
+    expect(errorOf(s, '9876543210')).toBeUndefined();
+    expect(errorOf(s, '98765 43210')).toBeUndefined();
+    expect(errorOf(s, '98765-43210')).toBeUndefined();
+    expect(errorOf(s, '987654321')).toBe('Mobile must have exactly 10 digits');
+    expect(errorOf(s, '997787677999')).toBe('Mobile must have exactly 10 digits');
+    expect(errorOf(s, '98765abcde')).toBe('Mobile must be a valid phone number (digits only, 7 to 15)');
+    const range = one({ id: 'a', key: 'x', type: 'phone', label: 'Mobile', validation: { minLength: 10, maxLength: 12 } });
+    expect(errorOf(range, '+91 98765 43210')).toBeUndefined();
+    expect(errorOf(range, '987654321')).toBe('Mobile must have at least 10 digits');
+    expect(errorOf(range, '9198765432100')).toBe('Mobile must have at most 12 digits');
+  });
+
+  it('a number field compares the value: "largest value 10" refuses a 10-digit number', () => {
+    const s = one({ id: 'a', key: 'x', type: 'number', label: 'Phone no', validation: { max: 10 } });
+    expect(errorOf(s, 9977876779)).toBe('Phone no must be at most 10');
+    expect(errorOf(s, 7)).toBeUndefined();
+  });
+
+  it('an answer that is not valid is never kept, and leaves a stored one as it was', () => {
+    const s = one({ id: 'a', key: 'x', type: 'phone', label: 'Mobile', validation: { minLength: 10, maxLength: 10 } });
+    const fresh = checkAnswers(s, { x: '123' }, { ctx, scope: { kind: 'patch' } });
+    expect(fresh.answers.x).toBeUndefined();
+    expect(fresh.errors.x).toBeDefined();
+    const kept = checkAnswers(s, { x: '123' }, { ctx, stored: { x: '9876543210' }, scope: { kind: 'patch' } });
+    expect(kept.answers.x).toBe('9876543210');
+  });
+
+  it('phone limits that no phone number can meet are refused when the form is saved', () => {
+    const s = one({ id: 'a', key: 'x', type: 'phone', label: 'Mobile', validation: { minLength: 16 } });
+    expect(schemaIssues(s, env()).map((i) => i.message)).toContain('"Mobile": a phone number has 7 to 15 digits');
+    expect(schemaIssues(one({ id: 'a', key: 'x', type: 'phone', label: 'Mobile', validation: { minLength: 10, maxLength: 10 } }), env())).toEqual([]);
+  });
+});

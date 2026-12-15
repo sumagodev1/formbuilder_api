@@ -29,7 +29,8 @@ export function filesRouter(): Router {
             db,
           );
         return one<{ storage_key: string; mime_type: string; name: string }>(
-          `SELECT e.storage_key, CASE e.format WHEN 'CSV' THEN 'text/csv' ELSE 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' END AS mime_type,
+          `SELECT e.storage_key,
+                  CASE e.format WHEN 'CSV' THEN 'text/csv' WHEN 'PDF' THEN 'application/pdf' ELSE 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' END AS mime_type,
                   'applications-' || to_char(e.created_at, 'YYYYMMDD-HH24MI') || '.' || lower(e.format) AS name
            FROM export_jobs e WHERE e.id = $1 AND e.status = 'DONE' AND e.expires_at > now()`,
           [link.id],
@@ -39,7 +40,8 @@ export function filesRouter(): Router {
       if (!file?.storage_key || !storage.ownedBy(file.storage_key, link.pid)) return fail(res, 404, 'File not found', 'NOT_FOUND');
       const stream = await storage.read(file.storage_key);
       res.setHeader('Content-Type', file.mime_type);
-      res.setHeader('Content-Disposition', disposition(file.name, INLINE.includes(file.mime_type)));
+      /* An export is always downloaded (a PDF export too); an uploaded document of a kind the browser shows opens in it. */
+      res.setHeader('Content-Disposition', disposition(file.name, link.kind === 'doc' && INLINE.includes(file.mime_type)));
       res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox");

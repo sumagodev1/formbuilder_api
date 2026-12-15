@@ -8,7 +8,7 @@ import { formById, labelSnapshot, mastersFor, todayFor, versionById } from '../f
 import { Api } from '../http/api';
 import type { StaffContext } from '../http/auth';
 import { AppError, ERROR_CODES } from '../http/errors';
-import { ok } from '../http/respond';
+import { custom, ok } from '../http/respond';
 import { offset, pageMeta } from '../lib/paging';
 import { idParams, uuid } from '../lib/text';
 import { signFileLink } from '../lib/tokens';
@@ -18,6 +18,7 @@ import { levelRank } from '../rbac/permissions';
 import { audit, staffActor } from '../services/audit';
 import { storage } from '../services/storage';
 import { utcToZoned } from '../lib/dates';
+import { FILE_FORMAT_KEYS, FILE_FORMATS, tableFile } from '../lib/table-file';
 
 /*
  * Applications of the active project for staff: the configurable listing, counts and charts, details, corrections, review
@@ -258,6 +259,58 @@ api.get(
     const data = await groupCounts(db, staff, catalog, criteria, config.searchFields, query.key, labels);
     const field = SYSTEM_COLUMNS.find((c) => c.key === query.key) ?? catalog.find((f) => f.key === query.key)!;
     return ok({ field: { key: field.key, label: field.label, type: field.type }, data, total: data.reduce((s, d) => s + d.count, 0) });
+  },
+);
+
+const REPORT_STAGE: Record<string, string> = { NOT_STARTED: 'Not started', IN_PROGRESS: 'In progress', DRAFT: 'Drafts', SUBMITTED: 'Submitted' };
+
+/* The same counts as a file to keep or print: Excel, PDF or CSV. */
+api.get(
+  '/manage/reports/group/download',
+  {
+    auth: 'staff',
+    anyPermission: ['reports.view', 'applications.view', 'dashboard.view'],
+    summary: 'Counts of applications grouped by a field, as an Excel, PDF or CSV file',
+    query: statsQuery.extend({ key: z.string().max(61), stage: z.enum(STAGES).optional(), format: z.enum(FILE_FORMAT_KEYS) }),
+  },
+  async ({ db, staff, query, req }) => {
+    const { form, catalog } = await context(db, staff, query.formId);
+    const { config } = await configFor(db, form.id, staff.id, catalog);
+    const criteria: Criteria = { formId: form.id, stage: query.stage, search: query.search, filters: query.filters, versionId: query.versionId, reviewStatus: query.reviewStatus, trash: false };
+    const labels = await labelsFor(db, form.id);
+    const data = await groupCounts(db, staff, catalog, criteria, config.searchFields, query.key, labels);
+    const field = SYSTEM_COLUMNS.find((c) => c.key === query.key) ?? catalog.find((f) => f.key === query.key)!;
+    const total = data.reduce((s, d) => s + d.count, 0);
+    const share = (n: number) => (total ? `${Math.round((n / total) * 1000) / 10}%` : '0%');
+    const now = utcToZoned(new Date(), form.timezone);
+    const file = await tableFile(query.format, {
+      title: `${form.name}: ${field.label}`,
+      about: [
+        `${total} ${total === 1 ? 'answer' : 'answers'} · ${query.stage ? `stage: ${REPORT_STAGE[query.stage]}` : 'all stages'}`,
+        `Downloaded by ${staff.name} on ${now.replace('T', ' ')} (${form.timezone})`,
+      ],
+      header: [field.label, 'Count', 'Share'],
+      body: [...data.map((d) => [d.label, String(d.count), share(d.count)]), ['Total', String(total), total ? '100%' : '0%']],
+      numeric: [false, true, true],
+      footer: `${staff.project.name} · ${form.name}`,
+      sheet: 'Report',
+    });
+    await audit(db, req, {
+      projectId: staff.project.id,
+      action: 'report.downloaded',
+      resource: 'form',
+      resourceId: form.id,
+      actor: staffActor(staff),
+      details: { formId: form.id, key: field.key, field: field.label, format: query.format, stage: query.stage ?? null },
+    });
+    const name = `report-${field.label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'field'}-${now.slice(0, 10)}.${FILE_FORMATS[query.format].extension}`;
+    return custom((res) => {
+      res.setHeader('Content-Type', FILE_FORMATS[query.format].mime);
+      res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.status(200).send(file);
+    });
   },
 );
 
