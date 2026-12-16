@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applicability, calculate, checkAnswers, evaluate, patternProblem, progressOf, type FormSchema } from '../src/engine';
+import { applicability, calculate, checkAnswers, evaluate, invalidPatterns, patternProblem, progressOf, type FormSchema } from '../src/engine';
 import { formSchemaSchema, schemaIssues, type CheckEnv } from '../src/forms/schema-check';
 
 const env = (): CheckEnv => ({ masterLists: new Map(), publishedKeys: new Map() });
@@ -230,5 +230,48 @@ describe('phone and number checks', () => {
     const s = one({ id: 'a', key: 'x', type: 'phone', label: 'Mobile', validation: { minLength: 16 } });
     expect(schemaIssues(s, env()).map((i) => i.message)).toContain('"Mobile": a phone number has 7 to 15 digits');
     expect(schemaIssues(one({ id: 'a', key: 'x', type: 'phone', label: 'Mobile', validation: { minLength: 10, maxLength: 10 } }), env())).toEqual([]);
+  });
+
+  it('a number field checks its pattern against the number as saved, with its own message', () => {
+    const s = one({ id: 'a', key: 'x', type: 'number', label: 'PIN code', validation: { pattern: '[1-9][0-9]{5}', patternMessage: 'Enter a 6-digit PIN code' } });
+    expect(errorOf(s, 422001)).toBeUndefined();
+    expect(errorOf(s, '422001')).toBeUndefined();
+    expect(errorOf(s, 42200)).toBe('Enter a 6-digit PIN code');
+    expect(errorOf(s, '022001')).toBe('Enter a 6-digit PIN code');
+    const plain = one({ id: 'a', key: 'x', type: 'number', label: 'Amount', validation: { pattern: '[0-9]+(\\.[0-9])?' } });
+    expect(errorOf(plain, 12.5)).toBeUndefined();
+    expect(errorOf(plain, '12.50')).toBeUndefined();
+    expect(errorOf(plain, 12.25)).toBe('Amount is not in the expected format');
+    expect(errorOf(one({ id: 'a', key: 'x', type: 'number', label: 'Amount' }), 12.25)).toBeUndefined();
+    /* A rating never had a pattern to check. */
+    expect(errorOf(one({ id: 'a', key: 'x', type: 'rating', label: 'Rating', validation: { pattern: '9' } }), 3)).toBeUndefined();
+  });
+});
+
+describe('invalid patterns', () => {
+  it('lists the patterns that cannot be used, fields of repeating groups included; an empty pattern is no pattern', () => {
+    const s: FormSchema = {
+      schemaVersion: 1,
+      pages: [
+        { id: 'p1', title: 'P1', sections: [{ id: 's1', fields: [
+          { id: 'a', key: 'a', type: 'text', label: 'A', validation: { pattern: '[A-Z]{3}' } },
+          { id: 'b', key: 'b', type: 'number', label: 'B', validation: { pattern: '(1+)+' } },
+          { id: 'c', key: 'c', type: 'email', label: 'C', validation: { pattern: '' } },
+        ] }] },
+        { id: 'p2', title: 'P2', sections: [{ id: 's2', fields: [
+          { id: 'd', key: 'd', type: 'date', label: 'D', validation: { pattern: '[' } },
+          { id: 'g', key: 'g', type: 'repeater', label: 'G', repeater: { fields: [
+            { id: 'g1', key: 'ok', type: 'phone', label: 'Ok', validation: { pattern: '[0-9]{10}' } },
+            { id: 'g2', key: 'code', type: 'text', label: 'Code', validation: { pattern: '[A-Z' } },
+          ] } },
+        ] }] },
+      ],
+    };
+    expect(invalidPatterns(s).map((f) => ({ path: f.path, field: f.field.key, group: f.group?.key ?? null }))).toEqual([
+      { path: 'fields.b.validation.pattern', field: 'b', group: null },
+      { path: 'fields.g.repeater.fields.1.validation.pattern', field: 'code', group: 'g' },
+    ]);
+    expect(invalidPatterns(s)[0]!.problem).toMatch(/Nested repetition/);
+    expect(invalidPatterns(s)[1]!.problem).toBe('Pattern is not a valid regular expression');
   });
 });

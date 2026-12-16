@@ -14,9 +14,9 @@ let premium: { id: string };
 
 const plan = (body: Record<string, unknown>) => call('post', '/platform/plans', root).send(body);
 const newProject = async (planId: string | null, extra: Record<string, unknown> = {}) => {
-  const code = unique('S').toUpperCase().slice(0, 12);
+  const tag = unique('S');
   const adminEmail = `${unique('owner')}@example.test`;
-  const r = await call('post', '/platform/projects', root).send({ name: `Plan project ${code}`, code, planId, admin: { name: 'Owner', email: adminEmail, mode: 'password', password: 'Secret12345' }, ...extra });
+  const r = await call('post', '/platform/projects', root).send({ name: `Plan project ${tag}`, planId, admin: { name: 'Owner', email: adminEmail, mode: 'password', password: 'Secret12345' }, ...extra });
   return { r, adminEmail };
 };
 const signIn = async (email: string, projectId: string) => {

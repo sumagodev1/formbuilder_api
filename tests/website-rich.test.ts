@@ -50,6 +50,19 @@ describe('rich texts: engine', () => {
     expect(checkSite(site).map((i) => i.message)).toContain('This text has too much formatting; simplify it');
   });
 
+  it('counts the text, not the markup, of section descriptions and footer texts', () => {
+    const site = defaultSite('Lengths');
+    site.sections[0]!.content.tagline = `<p><strong>${'a'.repeat(240)}</strong></p>`;
+    site.footer.ctaText = `<p>${'b'.repeat(300)}</p>`;
+    expect(checkSite(site)).toEqual([]);
+    site.sections[0]!.content.tagline = `<p>${'a'.repeat(241)}</p>`;
+    site.footer.ctaText = `<p>${'b'.repeat(301)}</p>`;
+    expect(checkSite(site).sort((x, y) => x.path.localeCompare(y.path))).toEqual([
+      { path: 'footer.ctaText', message: 'At most 300 characters of text' },
+      { path: 'sections.0.content.tagline', message: 'At most 240 characters of text' },
+    ]);
+  });
+
   it('removes everything outside the vocabulary', () => {
     const clean = sanitizeRichHtml(
       [
@@ -101,6 +114,31 @@ describe('rich texts: website API', () => {
     expect(pub.mode).toBe('website');
     expect(JSON.stringify(pub.site)).not.toMatch(/<script|onmouseover|onerror|javascript:|<iframe/i);
     expect(pub.site.sections.find((s: { type: string }) => s.type === 'customContent').content.body).toContain('<td colspan="2">cell</td>');
+  });
+
+  it('cleans section descriptions and footer texts like every rich text, and keeps older plain texts', async () => {
+    const root = await superAdmin();
+    const p = await createProject(root);
+    const site = defaultSite('Texts');
+    const hero = site.sections[0]!;
+    hero.content.tagline = '<p>Free <strong>for all</strong><script>alert(1)</script></p>';
+    hero.content.note = 'Seats are limited & go fast';
+    hero.content.card = { ...(hero.content.card as Record<string, unknown>), items: [{ icon: 'check', text: '<p><em>Certificate</em><img src=x onerror=alert(1)></p>' }] };
+    site.footer.ctaText = '<p>Apply <a href="javascript:alert(1)">now</a></p>';
+    site.footer.note = '<p>Made with <u>care</u></p>';
+    site.footer.address = '12 Main Road, Nashik';
+    expect((await save(p, site, 0)).status).toBe(200);
+    const draft = (await call('get', '/manage/website', p.token)).body.data.draft as SiteConfig;
+    const c = draft.sections[0]!.content;
+    expect(c.tagline).toBe('<p>Free <strong>for all</strong></p>');
+    expect(c.note).toBe('Seats are limited & go fast');
+    expect((c.card as { items: { text: string }[] }).items[0]!.text).toBe('<p><em>Certificate</em></p>');
+    expect([draft.footer.ctaText, draft.footer.note, draft.footer.address]).toEqual(['<p>Apply <span>now</span></p>', '<p>Made with <u>care</u></p>', '12 Main Road, Nashik']);
+
+    /* A picture in a footer text must be one of the project's files too. */
+    const foreign = defaultSite('Texts');
+    foreign.footer.note = '<figure class="image"><img src="/api/v1/assets/0b0f4a3e-2a1b-4c3d-9e8f-123456789abc"></figure>';
+    expect((await save(p, foreign, await revisionOf(p))).status).toBe(422);
   });
 
   it('pictures in rich texts must be pictures of the same project', async () => {

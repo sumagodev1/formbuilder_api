@@ -16,7 +16,10 @@ export async function seed(): Promise<Record<string, number | string>> {
          ON CONFLICT (key) DO UPDATE SET module = EXCLUDED.module, action = EXCLUDED.action, description = EXCLUDED.description, sort_order = EXCLUDED.sort_order`,
         [p.key, p.module, p.action, p.description, i++],
       );
-    await db.query(`DELETE FROM permissions WHERE NOT (key = ANY($1::text[])) AND NOT EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.permission_key = permissions.key)`, [
+    await db.query(
+      `DELETE FROM permissions WHERE NOT (key = ANY($1::text[])) AND NOT EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.permission_key = permissions.key)
+         AND NOT EXISTS (SELECT 1 FROM admin_role_permissions ap WHERE ap.permission_key = permissions.key)`,
+      [
       PERMISSIONS.map((p) => p.key),
     ]);
     let admin = 'not configured';

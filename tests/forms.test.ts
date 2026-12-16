@@ -41,6 +41,33 @@ describe('builder and versions', () => {
     expect(pub.body.error.info.issues[0].message).toMatch(/unknown field "nope"/);
   });
 
+  it('an invalid regular expression is never saved, in a field or a repeating group; a valid pattern or none is', async () => {
+    const c = await call('post', '/manage/forms', p.token).send({ name: 'Patterns' });
+    const id = c.body.data.id;
+    const pan = (validation?: { pattern?: string; patternMessage?: string }, type: 'text' | 'number' = 'text') =>
+      schemaOf([...BASIC_FIELDS, { id: 'pan', key: 'pan', type, label: 'PAN', validation }]);
+    const save = (schema: unknown, revision: number) => call('put', `/manage/forms/${id}/draft`, p.token).send({ schema, revision });
+    const revisionNow = async () => (await call('get', `/manage/forms/${id}`, p.token)).body.data.draft.revision as number;
+
+    const bad = await save(pan({ pattern: '[A-Z]{5', patternMessage: 'Enter a valid PAN' }), 1);
+    expect(bad.status).toBe(422);
+    expect(bad.body.message).toBe('Invalid regular expression in "PAN". Please check the syntax.');
+    expect(bad.body.error.details).toEqual([{ field: 'fields.pan.validation.pattern', message: '"PAN": Pattern is not a valid regular expression' }]);
+    expect((await save(pan({ pattern: '(1+)+' }, 'number'), 1)).status).toBe(422);
+    const group = schemaOf([...BASIC_FIELDS, { id: 'g', key: 'family', type: 'repeater', label: 'Family', repeater: { fields: [{ id: 'g1', key: 'aadhaar', type: 'text', label: 'Aadhaar', validation: { pattern: '\\d{12' } }] } }]);
+    const inGroup = await save(group, 1);
+    expect(inGroup.status).toBe(422);
+    expect(inGroup.body.message).toBe('Invalid regular expression in "Aadhaar" (in "Family"). Please check the syntax.');
+    expect(await revisionNow()).toBe(1);
+
+    const good = await save(pan({ pattern: '[A-Z]{5}[0-9]{4}[A-Z]', patternMessage: 'Enter a valid PAN' }), 1);
+    expect(good.status).toBe(200);
+    const kept = (await call('get', `/manage/forms/${id}`, p.token)).body.data.draft.schema.pages[0].sections[0].fields.find((f: { key: string }) => f.key === 'pan');
+    expect(kept.validation).toEqual({ pattern: '[A-Z]{5}[0-9]{4}[A-Z]', patternMessage: 'Enter a valid PAN' });
+    expect((await save(pan(), 2)).status).toBe(200);
+    expect((await save(pan({ pattern: '' }), 3)).status).toBe(200);
+  });
+
   it('published versions are immutable; new applicants get the new version, old ones keep theirs', async () => {
     const f = await publishedForm(p, schemaOf(BASIC_FIELDS), {}, { name: 'Versioned', slug: 'versioned' });
     const old = await submitAnonymous(p, f.slug, { full_name: 'Asha Rao', email: 'asha@example.test', technology: 'java' });
@@ -80,6 +107,55 @@ describe('builder and versions', () => {
 
     const versions = await call('get', `/manage/forms/${f.id}/versions`, p.token);
     expect(versions.body.data.map((v: { version_no: number; status: string }) => `${v.version_no}:${v.status}`)).toEqual(['2:PUBLISHED', '1:SUPERSEDED']);
+  });
+
+  it('publishes a form of several pages only when every page has a form field, and never deletes an empty page', async () => {
+    const c = await call('post', '/manage/forms', p.token).send({ name: 'Pages' });
+    const id = c.body.data.id;
+    type Fields = typeof BASIC_FIELDS;
+    const pages = (second: Fields, third: Fields) => ({
+      schemaVersion: 1,
+      pages: [
+        { id: 'p1', title: 'Personal', sections: [{ id: 's1', fields: BASIC_FIELDS }] },
+        { id: 'p2', title: 'Education', sections: [{ id: 's2', fields: second }, { id: 's2b', fields: [] }] },
+        { id: 'p3', title: 'Documents', sections: [{ id: 's3', fields: third }] },
+      ],
+    });
+    const heading: Fields = [{ id: 'h', key: 'edu_heading', type: 'heading', label: 'Education' }];
+    const inactive: Fields = [{ id: 'z', key: 'old_marks', type: 'number', label: 'Marks', active: false }];
+    const save = (schema: unknown, revision: number) => call('put', `/manage/forms/${id}/draft`, p.token).send({ schema, revision });
+    const emptyIssues = (issues: { path: string; message: string }[]) => issues.filter((i) => /^pages\.\d+\.fields$/.test(i.path));
+    const expected = [
+      { path: 'pages.1.fields', message: 'Page 2 "Education" has no form fields: add a field to it or delete the page' },
+      { path: 'pages.2.fields', message: 'Page 3 "Documents" has no form fields: add a field to it or delete the page' },
+    ];
+
+    /* A draft may have empty pages (only a heading; only an inactive field): saved, with the pages named. */
+    const saved = await save(pages(heading, inactive), 1);
+    expect(saved.status).toBe(200);
+    expect(emptyIssues(saved.body.data.issues)).toEqual(expected);
+    const refused = await call('post', `/manage/forms/${id}/publish`, p.token).send({});
+    expect(refused.status).toBe(422);
+    expect(emptyIssues(refused.body.error.info.issues)).toEqual(expected);
+    const kept = (await call('get', `/manage/forms/${id}`, p.token)).body.data;
+    expect(kept.published).toBeNull();
+    expect(kept.draft.schema.pages.map((x: { id: string }) => x.id)).toEqual(['p1', 'p2', 'p3']);
+    expect(emptyIssues(kept.issues)).toEqual(expected);
+
+    /* One page still empty: still refused, for that page only. */
+    const qualification: Fields = [...heading, { id: 'q', key: 'qualification', type: 'text', label: 'Qualification' }];
+    expect(emptyIssues((await save(pages(qualification, inactive), 2)).body.data.issues)).toEqual([expected[1]]);
+    expect((await call('post', `/manage/forms/${id}/publish`, p.token).send({})).status).toBe(422);
+
+    /* A field on every page (a calculated value is one) and the form is published. */
+    const fixed = await save(pages(qualification, [{ id: 'c', key: 'total', type: 'calculated', label: 'Total', calc: { op: 'sum', args: [{ const: 0 }] } }]), 3);
+    expect(fixed.body.data.issues).toEqual([]);
+    expect((await call('post', `/manage/forms/${id}/publish`, p.token).send({})).status).toBe(200);
+
+    /* A form of one page keeps its own check, said once. */
+    const single = (await call('post', '/manage/forms', p.token).send({ name: 'One page' })).body.data.id;
+    const one = await call('put', `/manage/forms/${single}/draft`, p.token).send({ schema: schemaOf(heading), revision: 1 });
+    expect(one.body.data.issues.map((i: { message: string }) => i.message)).toEqual(['The form needs at least one active field to answer']);
   });
 
   it('rolls back by publishing an earlier version again as a new version', async () => {
@@ -130,7 +206,7 @@ describe('public paths', () => {
     await call('patch', `/platform/projects/${q.id}`, root).send({ slug: 'training-2026' });
     const old = await call('get', `/public/p/training/apply`);
     expect(old.body.data.redirectTo).toBe('/training-2026/apply');
-    const taken = await call('post', '/platform/projects', root).send({ name: 'Training again', code: 'TRAINX', slug: 'training', admin: { name: 'A', email: 'z@x.test' } });
+    const taken = await call('post', '/platform/projects', root).send({ name: 'Training again', slug: 'training', admin: { name: 'A', email: 'z@x.test' } });
     expect(taken.status).toBe(409);
   });
 

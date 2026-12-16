@@ -88,9 +88,8 @@ export interface TestProject {
 /* A project created by the Super Admin, its administrator invited and signed in. */
 export async function createProject(root: string, over: { name?: string; slug?: string; adminEmail?: string } = {}): Promise<TestProject> {
   const name = over.name ?? `Project ${unique()}`;
-  const code = unique('P').toUpperCase().slice(0, 12);
   const adminEmail = over.adminEmail ?? `${unique('admin')}@example.test`;
-  const r = await call('post', '/platform/projects', root).send({ name, code, ...(over.slug ? { slug: over.slug } : {}), admin: { name: 'Admin', email: adminEmail } });
+  const r = await call('post', '/platform/projects', root).send({ name, ...(over.slug ? { slug: over.slug } : {}), admin: { name: 'Admin', email: adminEmail } });
   if (r.status !== 201) throw new Error(`create project failed: ${r.status} ${JSON.stringify(r.body)}`);
   const id = r.body.data.id as string;
   if (!r.body.data.admin.existingUser) {
@@ -99,7 +98,7 @@ export async function createProject(root: string, over: { name?: string; slug?: 
     if (a.status !== 200) throw new Error(`accept failed: ${JSON.stringify(a.body)}`);
   }
   const token = await staffToken(adminEmail, id);
-  return { id, slug: r.body.data.slug, code, adminEmail, token };
+  return { id, slug: r.body.data.slug, code: r.body.data.code, adminEmail, token };
 }
 
 /* Signs a staff member in and selects the project. */

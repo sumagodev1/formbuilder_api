@@ -13,6 +13,7 @@ import {
   UPLOAD_KINDS,
   calcRefs,
   conditionRefs,
+  emptyPages,
   locatedFields,
   patternProblem,
   type CalcExpr,
@@ -238,6 +239,9 @@ export function schemaIssues(schema: FormSchema, envr: CheckEnv): SchemaIssue[] 
     p.sections.forEach((s, si) => seenId(`pages.${pi}.sections.${si}.id`, s.id));
     if (!p.sections.length) add(`pages.${pi}`, `Page "${p.title || pi + 1}" has no section`);
   });
+  /* Every page of a form with several pages has a form field (a page with no section is reported just above). */
+  for (const { index, page } of emptyPages(schema))
+    if (page.sections.length) add(`pages.${index}.fields`, `Page ${index + 1} "${page.title || 'Untitled'}" has no form fields: add a field to it or delete the page`);
   located.forEach(({ field }, i) => {
     seenId(`fields.${field.key}.id`, field.id);
     if (byKey.has(field.key)) add(`fields.${field.key}`, `Duplicate field key ${field.key}`);

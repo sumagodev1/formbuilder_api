@@ -5,7 +5,8 @@ import { env } from '../config/env';
 import { Api } from '../http/api';
 import { AppError } from '../http/errors';
 import { created, ok } from '../http/respond';
-import { activeAdminCount, addMember, issueUserToken, projectAdminRoleId, resetUrl, revokeUserSessions } from '../identity/users';
+import { activeAdminCount, addMember, issueUserToken, projectAdminRoleId, resetUrl } from '../identity/users';
+import { endProjectSessions, endUserSessions, SESSION_END } from '../identity/security';
 import { changeProjectSlug, createProject, deleteProject, projectStats } from '../identity/projects';
 import { isTimeZone, utcToZoned, zonedToUtc } from '../lib/dates';
 import { listQuery, offset, pageMeta, contains } from '../lib/paging';
@@ -26,11 +27,6 @@ export const platformApi = new Api('Platform');
 const api = platformApi;
 
 const timezone = z.string().refine(isTimeZone, 'Unknown time zone');
-const code = z
-  .string()
-  .trim()
-  .toUpperCase()
-  .regex(/^[A-Z][A-Z0-9-]{1,19}$/, 'Code: 2–20 capital letters, digits or hyphens, starting with a letter');
 const limit = z.number().int().positive().max(100_000_000).nullable().optional();
 /* The expiry as wall-clock time in the project's time zone (as form schedules are given), or as an ISO moment. */
 const localTime = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, 'Use YYYY-MM-DDTHH:MM');
@@ -204,7 +200,8 @@ api.get('/platform/dashboard', { auth: 'platform', summary: 'Platform totals' },
 const projectBody = z
   .object({
     name: text('Project name', 150),
-    code,
+    /* Ignored: the code is generated (PRJ-0001, …). Still accepted, so a console that sends one keeps working. */
+    code: z.string().max(100).optional(),
     slug: projectSlug.optional(),
     description: optionalText('Description', 2000),
     status: z.enum(['ACTIVE', 'INACTIVE']).default('ACTIVE'),
@@ -290,11 +287,10 @@ api.post('/platform/projects', { auth: 'platform', summary: 'Create a project wi
   const plan = body.planId ? await choosablePlan(db, body.planId) : null;
   let expiresAt = requestedExpiry(body, body.timezone);
   if (expiresAt === undefined && plan) expiresAt = planEnd(plan.duration_days);
-  const projectId = await createProject(
+  const { id: projectId, code } = await createProject(
     db,
     {
       name: body.name,
-      code: body.code,
       slug,
       description: body.description,
       status: body.status,
@@ -316,9 +312,9 @@ api.post('/platform/projects', { auth: 'platform', summary: 'Create a project wi
     resource: 'project',
     resourceId: projectId,
     actor: platformActor(admin),
-    details: { code: body.code, slug, plan: plan?.name ?? null, adminUserId: member.userId, adminMode: body.admin.mode, existingUser: !member.created },
+    details: { code, slug, plan: plan?.name ?? null, adminUserId: member.userId, adminMode: body.admin.mode, existingUser: !member.created },
   });
-  return created({ id: projectId, slug, admin: { userId: member.userId, existingUser: !member.created, inviteUrl: member.inviteUrl } }, 'Project created');
+  return created({ id: projectId, code, slug, admin: { userId: member.userId, existingUser: !member.created, inviteUrl: member.inviteUrl } }, 'Project created');
 });
 
 async function projectDetail(db: Db, id: string) {
@@ -533,7 +529,7 @@ api.post(
     const url = kind === 'INVITE' ? `${config.appUrl}/manage/accept-invite#token=${token}` : resetUrl(token);
     const p = await one<{ name: string }>(`SELECT name FROM projects WHERE id = $1`, [params.id], db);
     const mail = kind === 'INVITE' ? systemMail.invitation(u.email, u.name, p!.name, url) : systemMail.passwordReset(u.email, u.name, url);
-    if (kind === 'RESET') await revokeUserSessions(db, u.id);
+    if (kind === 'RESET') await endUserSessions(db, u.id, SESSION_END.PASSWORD_RESET);
     db.afterCommit(() => sendMail(mail));
     await audit(db, req, { projectId: params.id, action: 'project.admin_credentials_reset', resource: 'user', resourceId: u.id, actor: platformActor(admin), details: { kind } });
     return ok({ sent: true, link: !config.smtp.host ? url : null }, kind === 'INVITE' ? 'Invitation sent again' : 'Reset link sent');
@@ -561,6 +557,8 @@ api.patch(
     if (body.status === 'INACTIVE' && (await activeAdminCount(db, params.id, m.id)) === 0)
       throw AppError.conflict('The project must keep at least one active Project Administrator. Add another one first.');
     await db.query(`UPDATE project_memberships SET status = $2 WHERE id = $1`, [m.id, body.status]);
+    /* Their sessions in this project end at once (sessions in their other projects go on). */
+    if (body.status === 'INACTIVE') await endProjectSessions(db, params.userId, params.id, SESSION_END.ACCESS_REMOVED);
     await audit(db, req, {
       projectId: params.id,
       action: body.status === 'ACTIVE' ? 'project.admin_activated' : 'project.admin_deactivated',
@@ -665,6 +663,7 @@ const ACTIVITY_KINDS = {
   plans: `l.action LIKE 'plan.%'`,
   super_admins: `l.action LIKE 'platform.admin\\_%'`,
   settings: `l.action = 'platform.settings_changed'`,
+  people: `(l.action LIKE 'people.%' OR (l.action = 'document.opened' AND l.details->>'from' = 'people'))`,
 } as const;
 
 /*

@@ -47,27 +47,59 @@ re-checked before every read; files are only served through short-lived HMAC-sig
 | Realm | Identity | Token audience | Session check on every request |
 |---|---|---|---|
 | Super Admin | `platform_admins` (e-mail and password; no two-factor step) | `platform` | `platform_sessions` live, admin active |
-| Staff | `users` (one per e-mail) + `project_memberships` | `staff` | `staff_sessions` live and bound to the project, user active, membership active, project active and not expired |
+| Staff | `users` (one per e-mail) + `project_memberships`; optional TOTP two-factor | `staff` | `staff_sessions` live and bound to the project, user active, membership active, project active and not expired |
 | Candidate | `candidates` (per project) | `candidate` | candidate active, `session_version` unchanged, token's project = path's project |
 | Anonymous draft | resume token (256 bit, HMAC stored, expiring) | — | `X-Resume-Token` header matches the application of this form |
 
 Passwords: bcrypt; lockout after 8 failures (15 min); generic sign-in errors; invitation and reset tokens are single-use,
 HMAC-stored, short-lived; links carry tokens in the URL fragment (never sent to servers or logs).
 
-Login flow (`/manage`): credentials → eligible memberships (active membership of an active, unexpired project) → none:
+Login flow (`/manage`): credentials → (two-factor step, below) → eligible memberships (active membership of an active, unexpired project) → none:
 denied; one: selected; several: the selector. Switching calls `POST /manage/auth/select-project`, which re-checks the
 membership and returns a token bound to the new project (the old token stops working).
 
+Two-factor authentication (staff; Google Authenticator and any RFC 6238 TOTP app: SHA-1, 6 digits, 30 s): with it on,
+`POST /manage/auth/login` answers `{ mfa: "verify", ticket }` instead of a session; `/manage/auth/mfa/verify` takes the
+ticket (a 10-minute JWT of its own audience, no session) and a code or a recovery code. When the Super Admin requires it
+(`security_settings.require_admin_mfa`) and a Project Administrator has none, the answer is `{ mfa: "setup" }` and the
+setup (`/mfa/setup/start`, `/mfa/setup/finish`) happens before any session exists. Secrets are AES-256-GCM encrypted
+(`MFA_ENCRYPTION_KEY`); each code works once (`users.mfa_last_step`); 10 single-use recovery codes are stored as HMACs;
+wrong codes count toward the lockout. Super Admins have no two-factor step (removed in `0004`).
+
+Sessions end on the server (`staff_sessions.revoked_at`, `revoke_reason`): on sign-out, a password change or reset, when
+the account is deactivated, suspended or locked, when project access is removed (that project only), and by a Super Admin
+(one session, one administrator everywhere, or **Logout all** Project Administrators). Every request checks its session,
+so an ended session is refused at its next request whatever the browser still holds.
+
+### Project Admin management (Super Admin, `src/modules/admin-management.ts`)
+
+A Project Administrator is a staff account with the Project Administrator role in at least one project — the same account,
+sessions and audit records as the workspace, no second authentication system. The Super Admin creates them (one or more
+projects), edits, activates, deactivates, **suspends** (with a reason), **locks** for a time, deletes (refused while they
+are a project's only active administrator or have assigned applications), resets passwords (one-time link, or a
+temporary password to change at the next sign-in), forces a password change, revokes credentials (sessions and unused
+links), resets two-factor (confirmed with the Super Admin's own password), and reads a security log built from `audit_logs`.
+
+**Admin roles** (`admin_roles`, `admin_role_permissions`; `users.admin_role_id`, NULL = built-in *Full access*) are a
+ceiling over everything a Project Administrator's project roles grant, in every project they administer: permissions
+outside it are blocked like a plan's (`blockedFor` in `src/http/auth.ts`), in the API, the workspace context and the
+background export worker alike. A limited administrator is treated like an ordinary member for escalation: they cannot
+grant the Project Administrator role or permissions they lack. Nobody can change their own project roles.
+
 ### Dynamic RBAC
 
-- Permission catalogue (`src/rbac/permissions.ts`, seeded into `permissions`): 38 actions, e.g. `forms.publish`,
+- Permission catalogue (`src/rbac/permissions.ts`, seeded into `permissions`): 42 actions in four groups (project management,
+  user management, project operations, security & administration), e.g. `forms.publish`,
   `applications.export`, `applications.view_sensitive`, `users.invite`, `roles.manage`.
 - Roles are per project (`roles`, `role_permissions`); members have one or many (`membership_roles`). The built-in
   **Project Administrator** role has every permission and cannot be changed or deleted.
 - Allow model: a member may do what at least one role allows; everything else is denied. Permissions are loaded from the
   database on **every request** — changes apply to open sessions at once.
-- No escalation: a member who is not a Project Administrator can only create/change/assign roles whose permissions they
-  hold; only Project Administrators can grant the Project Administrator role.
+- No escalation: a member who is not a Project Administrator with full access can only create/change/assign roles whose
+  permissions they hold; only those can grant the Project Administrator role. Nobody changes their own roles.
+- Members' security in a project: `users.reset_password`, `users.sessions` (see and end sessions in the project),
+  `users.two_factor` (reset it for members of this project only) and `audit.sign_ins`; never on oneself or on a Project
+  Administrator (the Super Admin's).
 - Last-administrator protection; an assigned role cannot be deleted; a member with assigned applications cannot be removed.
 - **Field access** per role and form: `none` / `masked` / `view` / `edit`. Default per role: `edit` with
   `applications.edit`, else `view` with `applications.view`. Sensitive fields are at most `masked` without
@@ -104,8 +136,9 @@ membership and returns a token bound to the new project (the old token stops wor
   The server's result counts: unknown fields are refused, invalid values are not stored, answers of fields that do not
   apply (hidden pages/sections/fields, inactive fields) are dropped on every save and at submission.
 - Schema checks before publishing: references, cycles, master lists, option values, safe patterns, schedule in the future,
-  SMS provider for mobile OTP, and the safe size limits `FORM_MAX_PAGES` / `FORM_MAX_FIELDS` (at most 30 pages and 300
-  fields).
+  SMS provider for mobile OTP, every page of a form with several pages has a form field (`emptyPages` in the engine:
+  headings, paragraphs, dividers and inactive fields do not count; the builder names and marks the pages, which are never
+  deleted for the user), and the safe size limits `FORM_MAX_PAGES` / `FORM_MAX_FIELDS` (at most 30 pages and 300 fields).
 - **Historical labels**: at submission (and at every later edit) the labels of the chosen options and master items are
   stored with the answers (`applications.answer_labels`). Renaming or deactivating an option or master item later does not
   change what submitted applications, exports and reports show; drafts keep showing current labels. While a draft is saved
@@ -135,6 +168,43 @@ the rules are now (active options only), documents belong to the application, un
 eligibility → number from the project's sequence → history, audit, outbox notification. A second submit of the same
 application returns the same receipt.
 
+## People (Super Admin, `src/modules/people.ts`, `src/people/`)
+
+Every applicant of every project in one place. A **person** (`people`: Person ID `P-000001`…, name, e-mail, mobile)
+is linked to each of their submitted applications (`person_applications`, one row per application, with how it was
+matched). The answers are never copied: lists, filters, profiles and exports read `applications.answers` /
+`answer_labels`, so an edit of an application shows at once and nothing is kept twice. Applications in a project's trash
+are left out until restored; a permanently deleted application loses its link, the person stays.
+
+**Who is who** (`src/people/identity.ts`). The e-mail (lower case) and the mobile number (digits only; +91 and a leading 0
+dropped) come from the applicant's account, else from the sources of the core People fields, else from the form's e-mail
+and phone fields. A person with the same e-mail or mobile and nothing contradicting it (no other e-mail, no other mobile)
+is the same person; otherwise a new person is made. When the e-mail is one person's but the mobile another's, they are
+never merged automatically: people who share an e-mail or a mobile are listed as possible duplicates until a Super Admin
+merges them, moves an application to a new person, or marks them as different people (`people_distinct`). One advisory
+lock covers all of it, so two applications of a new person never make two people.
+
+**When.** After a submission commits (`linkSubmitted`, in an after-commit task: a failure is logged, the submission is not
+affected), by the background job `people` (applications submitted before People existed, or whose link failed, in
+batches of 500 from a cursor), and for a few seconds before each People list or export. The list says how many are still
+waiting.
+
+**People fields** (`src/people/fields.ts`, `people_settings`). What can be filtered, the quick filters and the columns.
+Each reads one or more form fields by answer key, first answered wins (`city` in one project and `current_city` in
+another can be one City). Until People settings are saved, and for any form field no People field uses while
+`auto_fields` is on, they are made from the forms (published versions and versions with submitted applications); the
+five core fields (name, mobile, e-mail, city, state) start from fields whose keys and labels look like them. Types: text,
+number, date, choice, yes/no, each with its conditions (contains, equals, starts with, empty…; =, >, <, between; on,
+before, after, between; is, is not, any of; yes, no), plus the system fields project, application status, application
+date (in the form's time zone), form, application number and Person ID. Sensitive form fields are shown in full to Super
+Admins.
+
+**Queries.** Filters, search, sorting and paging run in SQL (parameters only; answer keys are checked when saved); a page
+reads ids in order first, then only the page's values by primary key, so the plan never depends on estimates; an export
+(CSV or Excel, at most 50,000 rows) reads the matching rows in one pass. Saved views (`people_views`) keep projects,
+search, quick filters, conditions (all / any), columns and sorting, shared by every Super Admin; a view is checked like a
+search when saved. Merges, separations, settings, views, exports and documents opened are audited.
+
 ## Notifications and jobs
 
 Templates per project (optionally per form) for `WELCOME`, `DRAFT_REMINDER`, `SUBMITTED`, `FORM_OPENING`, `FORM_CLOSING`,
@@ -149,7 +219,7 @@ link or code is still delivered. Sign-in OTPs, staff password resets and Super A
 
 Background jobs (`src/jobs/runner.ts`, one process at a time by advisory lock) find their work from the data and mark what
 they did, so a restart or a missed run never sends twice: reminders, opening/closing notices, exports, the outbox,
-clean-up of unreferenced uploads and expired exports/sessions.
+clean-up of unreferenced uploads and expired exports/sessions, and linking applications to People.
 
 ## Appearance of public forms
 
@@ -221,6 +291,7 @@ can only be turned on once a version has been published (also a database CHECK).
 | Notifications | `/manage/notifications/…` | staff + permission |
 | Public website | `/public/site/:projectSlug`, `/public/platform` | public |
 | Platform settings | `/platform/settings` | platform |
+| People | `/platform/people/…` (search, export, fields and their values, settings, saved views, profile, documents, merge, separate, distinct) | platform |
 | Public forms | `/public/p/:projectSlug[/:formSlug]/…` (form, auth, application, files, submit) | public / candidate / resume token |
 | Files | `/files/:signedLink`, `/assets/:id` | signed link / public branding |
 
@@ -235,10 +306,14 @@ Super Admin two-factor authentication (drops `platform_admins.mfa_secret_enc` / 
 `platform_sessions.mfa_pending`, ending any session that was still waiting for a code). `0005` adds `project_websites`
 (with Row-Level Security) and the `IMAGE` kind of `project_assets`. `0006` adds `project_website_versions` (with
 Row-Level Security; existing publications become version 1), `project_assets.file_name` and the `DOCUMENT` kind, and
-`platform_settings`.
+`platform_settings`. `0010` adds `project_code_counter`: project codes are generated (PRJ-0001, PRJ-0002, …) from one
+locked counter row, so they are unique and consecutive and never reused; existing projects keep their codes. `0012`
+adds People: `people` (with the `P-` code sequence), `person_applications`, `people_distinct`, `people_settings` and
+`people_views` (only the platform reads them; links follow the tenant policy), and an index of submitted applications.
 
 `platform_admins`, `platform_sessions`, `users`, `user_tokens`, `staff_sessions`, `projects`, `project_slugs`,
 `project_memberships`, `permissions`, `roles`, `role_permissions`, `membership_roles`, `master_lists`, `master_items`,
 `forms`, `form_slugs`, `form_versions`, `form_fields`, `candidates`, `applications`, `application_documents`,
 `application_history` (append-only), `application_assignments`, `dashboard_configurations`, `project_assets`,
-`notification_templates`, `notification_logs`, `export_jobs`, `project_websites`, `audit_logs` (append-only).
+`notification_templates`, `notification_logs`, `export_jobs`, `project_websites`, `audit_logs` (append-only), `people`,
+`person_applications`, `people_distinct`, `people_settings`, `people_views`.

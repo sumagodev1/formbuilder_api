@@ -80,6 +80,8 @@ export interface StaffContext extends StaffUser {
   access: Access;
   /* The project's subscription plan (null: none, every module). */
   plan: ProjectPlan | null;
+  /* A Project Administrator whose admin role (given by the Super Admin) is narrower than Full access. */
+  adminLimited: boolean;
 }
 
 export async function loadStaffUser(db: Db, claims: SessionClaims): Promise<StaffUser> {
@@ -151,6 +153,36 @@ export async function loadRoles(db: Db, membershipId: string, blocked: ReadonlyS
   }));
 }
 
+/* The admin role of a membership's user (aliases m and u): whether they are a Project Administrator here, and what it allows. */
+const ADMIN_ROLE_COLUMNS = `u.admin_role_id,
+  EXISTS (SELECT 1 FROM membership_roles mr JOIN roles r ON r.id = mr.role_id WHERE mr.membership_id = m.id AND r.system_key = 'project_admin') AS is_admin,
+  (SELECT array_agg(ap.permission_key) FROM admin_role_permissions ap WHERE ap.role_id = u.admin_role_id) AS admin_perms`;
+interface AdminRoleRow {
+  admin_role_id: string | null;
+  is_admin: boolean;
+  admin_perms: string[] | null;
+}
+
+/*
+ * What no role of a membership may grant: what the project's plan leaves out and, for a Project Administrator with an
+ * admin role of the Super Admin, everything that role does not allow. The limit holds through every role of the
+ * membership: a project role they made or were given cannot lift them above it.
+ */
+function blockedFor(plan: ProjectPlan | null, row: AdminRoleRow): { blocked: Set<string>; limited: boolean } {
+  const ceiling = row.is_admin && row.admin_role_id ? new Set(row.admin_perms ?? []) : null;
+  return {
+    blocked: new Set([...(plan?.blocked ?? []), ...(ceiling ? [...PERMISSION_KEYS].filter((k) => !ceiling.has(k)) : [])]),
+    limited: ceiling !== null,
+  };
+}
+
+/* A membership's authority now, outside a request (background jobs): the same rules as loadStaffContext. */
+export async function loadMemberAccess(db: Db, membershipId: string, plan: ProjectPlan | null): Promise<{ access: Access; adminLimited: boolean }> {
+  const row = await one<AdminRoleRow>(`SELECT ${ADMIN_ROLE_COLUMNS} FROM project_memberships m JOIN users u ON u.id = m.user_id WHERE m.id = $1`, [membershipId], db);
+  const { blocked, limited } = blockedFor(plan, row ?? { admin_role_id: null, is_admin: false, admin_perms: null });
+  return { access: new Access(await loadRoles(db, membershipId, blocked)), adminLimited: limited };
+}
+
 /*
  * The staff context of a request in the session's project (inside the tenant transaction of that project): the session's
  * project must be the token's, the membership and the project active, the project not expired.
@@ -172,11 +204,12 @@ export async function loadStaffContext(db: Db, claims: SessionClaims, user: Staf
     plan_id: string | null;
     plan_name: string | null;
     plan_features: Record<string, unknown> | null;
-  }>(
+  } & AdminRoleRow>(
     `SELECT m.id AS membership_id, m.status AS m_status, p.status AS p_status,
             (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired, p.code, p.name, p.slug, p.timezone, p.settings,
-            p.expires_at, p.plan_id, sp.name AS plan_name, sp.features AS plan_features
-     FROM project_memberships m JOIN projects p ON p.id = m.project_id LEFT JOIN subscription_plans sp ON sp.id = p.plan_id
+            p.expires_at, p.plan_id, sp.name AS plan_name, sp.features AS plan_features, ${ADMIN_ROLE_COLUMNS}
+     FROM project_memberships m JOIN projects p ON p.id = m.project_id JOIN users u ON u.id = m.user_id
+     LEFT JOIN subscription_plans sp ON sp.id = p.plan_id
      WHERE m.project_id = $1 AND m.user_id = $2`,
     [claims.pid, user.id],
     db,
@@ -187,13 +220,15 @@ export async function loadStaffContext(db: Db, claims: SessionClaims, user: Staf
   /* An expired subscription (or expiry date) closes the workspace until a Super Admin renews it. */
   if (row.expired) throw AppError.forbidden(expiredMessage(row.plan_name, row.expires_at, row.timezone), 'PROJECT_INACTIVE');
   const plan = projectPlan(row);
-  const roles = await loadRoles(db, row.membership_id, plan?.blocked);
+  const { blocked, limited } = blockedFor(plan, row);
+  const roles = await loadRoles(db, row.membership_id, blocked);
   return {
     ...user,
     project: { id: claims.pid, code: row.code, name: row.name, slug: row.slug, timezone: row.timezone, settings: row.settings },
     membershipId: row.membership_id,
     access: new Access(roles),
     plan,
+    adminLimited: limited,
   };
 }
 

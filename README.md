@@ -23,7 +23,8 @@ Node.js 20+ (tested on 24), TypeScript, Express 4, PostgreSQL 15+ (tested on 18)
 
 Then, with the web app running (`npm run dev` in `../ipp_frontend`, port 5176):
 
-1. Sign in at `/super-admin/login`, create a project (name, code, public path, first administrator).
+1. Sign in at `/super-admin/login`, create a project (name, public path, first administrator). Its code (PRJ-0001,
+   PRJ-0002, …) is generated.
 2. The administrator accepts the invitation (without SMTP the link is shown once to the Super Admin and written to the API
    log) and signs in at `/manage/login`.
 3. Build a form under **Forms**, publish it, and open its public address `/{projectSlug}` or `/{projectSlug}/{formSlug}`.
@@ -52,6 +53,7 @@ src/http          Api declarations, auth, errors   src/rbac          permission 
 src/modules       endpoints by area                src/applications  authorized listing query, field catalogue, dashboard config
 src/notifications templates, outbox                src/jobs          background jobs (idempotent)
 src/services      storage, mailer, SMS, audit      src/lib           tokens, passwords, dates, slugs, CSV/XLSX
+src/people        People: who is who, People fields
 ```
 
 Every endpoint is declared once with `Api` (`src/http/api.ts`): who may call it (realm, permission), what it accepts and its

@@ -251,7 +251,7 @@ export const LIVE_METRICS = [
   ['daysLeft', 'Days left until the form closes'],
 ] as const;
 const note = [t('noteTitle', 'Note: heading', 80), md('noteText', 'Note: text', 600)];
-const inlineCta = group('cta', 'Call to action strip', [toggle('enabled', 'Show'), t('title', 'Heading', 120), t('text', 'Text', 300), buttons('buttons', 'Buttons', 2)]);
+const inlineCta = group('cta', 'Call to action strip', [toggle('enabled', 'Show'), t('title', 'Heading', 120), md('text', 'Text', 300), buttons('buttons', 'Buttons', 2)]);
 
 const btn = (label: string, action: ButtonAction, variant: SiteButton['variant'] = 'primary', extra: Partial<SiteButton> = {}): SiteButton => ({ label, action, variant, form: null, section: null, url: null, ...extra });
 const applyBtn = (label = 'Apply now') => btn(label, 'apply');
@@ -271,13 +271,13 @@ export const SECTION_SPECS: Record<SectionType, SectionSpec> = {
       t('badgeText', 'Badge: text', 120),
       t('titleLine1', 'Title, first line', 120),
       t('titleLine2', 'Title, second line (accent colour)', 120),
-      t('tagline', 'Tagline', 240),
+      md('tagline', 'Tagline', 240),
       md('body', 'Text', 2000),
       buttons('buttons', 'Buttons', 3),
-      t('note', 'Small note under the buttons', 300),
+      md('note', 'Small note under the buttons', 300),
       select('side', 'Beside the text', [['card', 'Highlight card'], ['image', 'Picture'], ['none', 'Nothing']]),
       image('image', 'Picture (when "Picture" is chosen)'),
-      group('card', 'Highlight card', [t('kicker', 'Small heading', 60), t('title', 'Title', 120), icon(), items('items', 'Lines', 'Line', 10, [icon(), t('text', 'Text', 120)]), strings('chips', 'Chips under the lines', 6, 40)]),
+      group('card', 'Highlight card', [t('kicker', 'Small heading', 60), t('title', 'Title', 120), icon(), items('items', 'Lines', 'Line', 10, [icon(), md('text', 'Text', 120)]), strings('chips', 'Chips under the lines', 6, 40)]),
       items('stats', 'Key numbers', 'Number', 6, [icon(), t('value', 'Value', 30), t('label', 'Label', 60)]),
     ],
     style: { ...plain, background: 'soft', align: 'left', padding: 'md' },
@@ -349,7 +349,7 @@ export const SECTION_SPECS: Record<SectionType, SectionSpec> = {
     description: 'A horizontal track of phases such as months, rounds or semesters, each with points.',
     icon: 'calendar',
     head: true,
-    fields: [items('items', 'Phases', 'Phase', 6, [t('label', 'Label', 40), t('title', 'Title', 120), strings('points', 'Points', 8, 60)]), t('note', 'Note', 300)],
+    fields: [items('items', 'Phases', 'Phase', 6, [t('label', 'Label', 40), t('title', 'Title', 120), strings('points', 'Points', 8, 60)]), md('note', 'Note', 300)],
     style: plain,
     content: { eyebrow: 'Journey', title: 'Phase by phase', subtitle: '', items: [1, 2, 3].map((n) => ({ label: `Month ${n}`, title: `Phase ${n}`, points: ['First point', 'Second point'] })), note: '' },
   },
@@ -362,7 +362,7 @@ export const SECTION_SPECS: Record<SectionType, SectionSpec> = {
     fields: [
       items('items', 'Items', 'Item', 12, [icon(), t('title', 'Title', 120), md('text', 'Text', 500), strings('chips', 'Chips', 10, 40)]),
       md('finePrint', 'Fine print', 600),
-      group('summary', 'Summary card', [toggle('enabled', 'Show'), t('kicker', 'Small heading', 60), t('title', 'Title', 120), items('rows', 'Rows', 'Row', 10, [t('label', 'Label', 60), t('value', 'Value', 160)]), t('note', 'Note', 300), buttons('buttons', 'Buttons', 2)]),
+      group('summary', 'Summary card', [toggle('enabled', 'Show'), t('kicker', 'Small heading', 60), t('title', 'Title', 120), items('rows', 'Rows', 'Row', 10, [t('label', 'Label', 60), t('value', 'Value', 160)]), md('note', 'Note', 300), buttons('buttons', 'Buttons', 2)]),
     ],
     style: plain,
     content: { eyebrow: 'Eligibility', title: 'Who can apply?', subtitle: 'Candidates must fulfil every condition:', items: [{ icon: 'pin', title: 'Residence', text: 'Where applicants must live.', chips: [] }, { icon: 'calendar', title: 'Age', text: 'The age range.', chips: [] }], finePrint: '', summary: { enabled: true, kicker: 'Quick reference', title: 'At a glance', rows: [{ label: 'Age', value: '18 – 35 years' }], note: '', buttons: [applyBtn(), btn('Login', 'login', 'light')] } },
@@ -393,7 +393,7 @@ export const SECTION_SPECS: Record<SectionType, SectionSpec> = {
     description: 'A bold (dark by default) band with a lead text on one side and a grid of highlights on the other.',
     icon: 'zap',
     head: true,
-    fields: [md('lead', 'Lead text', 1000), items('items', 'Highlights', 'Highlight', 12, [icon(), t('label', 'Text', 120)]), ...note, buttons('buttons', 'Buttons', 2)],
+    fields: [md('lead', 'Lead text', 1000), items('items', 'Highlights', 'Highlight', 12, [icon(), md('label', 'Text', 120)]), ...note, buttons('buttons', 'Buttons', 2)],
     style: { ...plain, background: 'dark', align: 'left' },
     content: { eyebrow: 'Career support', title: 'Get ready for what comes next', subtitle: '', lead: 'What participants receive besides the programme itself.', items: [{ icon: 'file', label: 'Resume preparation' }, { icon: 'message', label: 'Mock interviews' }, { icon: 'mic', label: 'Communication skills' }, { icon: 'briefcase', label: 'Placement assistance' }], noteTitle: '', noteText: '', buttons: [applyBtn()] },
   },
@@ -433,7 +433,7 @@ export const SECTION_SPECS: Record<SectionType, SectionSpec> = {
     description: 'A grid of pictures with captions.',
     icon: 'photo',
     head: true,
-    fields: [items('items', 'Pictures', 'Picture', 24, [image(), t('caption', 'Caption', 160)]), columns(['2', '3', '4'])],
+    fields: [items('items', 'Pictures', 'Picture', 24, [image(), md('caption', 'Caption', 160)]), columns(['2', '3', '4'])],
     style: plain,
     content: { eyebrow: '', title: 'Gallery', subtitle: '', items: [], columns: '3' },
   },
@@ -496,7 +496,7 @@ export const SECTION_SPECS: Record<SectionType, SectionSpec> = {
     description: 'A YouTube or Vimeo video, loaded only when the visitor presses play, with optional text beside it.',
     icon: 'monitor',
     head: true,
-    fields: [{ key: 'url', label: 'Video address (YouTube or Vimeo)', kind: 'video' }, t('caption', 'Caption', 200), md('body', 'Text beside the video', 2000), select('layout', 'Layout', [['center', 'Video only, centred'], ['left', 'Video left, text right'], ['right', 'Text left, video right']])],
+    fields: [{ key: 'url', label: 'Video address (YouTube or Vimeo)', kind: 'video' }, md('caption', 'Caption', 200), md('body', 'Text beside the video', 2000), select('layout', 'Layout', [['center', 'Video only, centred'], ['left', 'Video left, text right'], ['right', 'Text left, video right']])],
     style: plain,
     content: { eyebrow: 'Watch', title: 'See how it works', subtitle: '', url: '', caption: '', body: '', layout: 'center' },
   },
@@ -506,7 +506,7 @@ export const SECTION_SPECS: Record<SectionType, SectionSpec> = {
     description: 'Days, hours and minutes until a form opens or closes, taken from the form’s own schedule.',
     icon: 'clock',
     head: true,
-    fields: [formField(), select('target', 'Count down to', [['closes', 'Closing time'], ['opens', 'Opening time']]), t('endedText', 'Text when the time has passed', 200), t('noDateText', 'Text when the form has no such time', 200), buttons('buttons', 'Buttons', 2)],
+    fields: [formField(), select('target', 'Count down to', [['closes', 'Closing time'], ['opens', 'Opening time']]), md('endedText', 'Text when the time has passed', 200), md('noDateText', 'Text when the form has no such time', 200), buttons('buttons', 'Buttons', 2)],
     style: { ...plain, background: 'brand', padding: 'md' },
     content: { eyebrow: 'Hurry up', title: 'Applications close in', subtitle: '', form: '', target: 'closes', endedText: 'Applications are closed.', noDateText: 'Applications are open.', buttons: [applyBtn(), btn('Login', 'login', 'light')] },
   },
@@ -516,7 +516,7 @@ export const SECTION_SPECS: Record<SectionType, SectionSpec> = {
     description: 'Numbers that update by themselves: applications received, seats left, target, days left (counts only).',
     icon: 'trend',
     head: true,
-    fields: [items('items', 'Numbers', 'Number', 6, [icon(), select('metric', 'Shows', LIVE_METRICS), formField(), t('label', 'Label', 60)]), t('note', 'Note', 200)],
+    fields: [items('items', 'Numbers', 'Number', 6, [icon(), select('metric', 'Shows', LIVE_METRICS), formField(), t('label', 'Label', 60)]), md('note', 'Note', 200)],
     style: soft,
     content: { eyebrow: 'Live', title: 'Applications so far', subtitle: '', items: [{ icon: 'users', metric: 'submitted', form: '', label: 'Applications received' }, { icon: 'clock', metric: 'daysLeft', form: '', label: 'Days left to apply' }], note: '' },
   },
@@ -709,6 +709,16 @@ export function liveForms(site: SiteConfig): string[] {
   return [...out];
 }
 
+/*
+ * The rich texts outside the sections' catalogue: the footer's texts (each with its most characters of text, all with
+ * the same editor) and the announcement bar.
+ */
+export const FOOTER_RICH_TEXTS = { description: 600, address: 300, ctaText: 300, note: 300 } as const;
+export type FooterRichText = keyof typeof FOOTER_RICH_TEXTS;
+const FOOTER_RICH_KEYS = Object.keys(FOOTER_RICH_TEXTS) as FooterRichText[];
+export const FOOTER_TEXT_LEVEL: RichLevel = 'short';
+export const ANNOUNCEMENT_LEVEL: RichLevel = 'line';
+
 /* Every picture and document a website refers to (to check that each is a file of the project). */
 export function siteAssets(site: SiteConfig): { images: string[]; documents: string[] } {
   const images = new Set<string>();
@@ -730,13 +740,9 @@ export function siteAssets(site: SiteConfig): { images: string[]; documents: str
   }
   if (site.header.logo) images.add(site.header.logo);
   if (site.seo.favicon) images.add(site.seo.favicon);
-  for (const v of [site.footer.description, site.announcement?.text]) if (typeof v === 'string') richImageIds(v).forEach((id) => images.add(id));
+  for (const v of [...FOOTER_RICH_KEYS.map((k) => site.footer[k]), site.announcement?.text]) if (typeof v === 'string') richImageIds(v).forEach((id) => images.add(id));
   return { images: [...images], documents: [...documents] };
 }
-
-/* The rich texts outside the sections' catalogue: the footer's description and the announcement bar. */
-export const FOOTER_DESCRIPTION_LEVEL: RichLevel = 'short';
-export const ANNOUNCEMENT_LEVEL: RichLevel = 'line';
 
 /*
  * A copy of a website with every rich text passed through `fn` (the server cleans them with it before storing). The
@@ -754,7 +760,7 @@ export function mapRichTexts(site: SiteConfig, fn: (html: string) => string): Si
     }
   };
   for (const s of out.sections) if (SECTION_SPECS[s.type]) walk(fieldsOf(s.type), s.content);
-  if (typeof out.footer.description === 'string') out.footer.description = fn(out.footer.description);
+  for (const k of FOOTER_RICH_KEYS) if (typeof out.footer[k] === 'string') out.footer[k] = fn(out.footer[k]);
   if (out.announcement && typeof out.announcement.text === 'string') out.announcement.text = fn(out.announcement.text);
   return out;
 }
@@ -991,14 +997,11 @@ export function checkSite(input: unknown): SiteIssue[] {
     const f = s.footer;
     keys('footer', f, ['enabled', 'description', 'showQuickLinks', 'quickLinksTitle', 'showContact', 'contactTitle', 'email', 'phone', 'address', 'ctaTitle', 'ctaText', 'buttons', 'copyright', 'note']);
     for (const k of ['enabled', 'showQuickLinks', 'showContact']) bool(`footer.${k}`, f[k], false);
-    rich('footer.description', f.description, 600);
+    for (const k of FOOTER_RICH_KEYS) rich(`footer.${k}`, f[k], FOOTER_RICH_TEXTS[k]);
     for (const k of ['quickLinksTitle', 'contactTitle', 'ctaTitle']) str(`footer.${k}`, f[k], 60);
     str('footer.email', f.email, 254);
     str('footer.phone', f.phone, 40);
-    str('footer.address', f.address, 300);
-    str('footer.ctaText', f.ctaText, 300);
     str('footer.copyright', f.copyright, 200);
-    str('footer.note', f.note, 300);
     list('footer.buttons', f.buttons, 2, button);
   }
 

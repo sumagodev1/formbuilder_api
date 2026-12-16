@@ -13,7 +13,6 @@ const errorsOf = (body: { error?: { details?: { field?: string; message: string 
 };
 const newProject = (over: Record<string, unknown> = {}, admin: Record<string, unknown> = {}) => ({
   name: `Project ${unique()}`,
-  code: unique('C').toUpperCase().slice(0, 12),
   admin: { name: 'Asha Rao', email: `${unique('adm')}@example.test`, ...admin },
   ...over,
 });

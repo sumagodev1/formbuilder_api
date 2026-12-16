@@ -118,6 +118,8 @@ export function checkValue(f: FieldDef, raw: unknown, ctx: CheckContext): ValueR
         return say(decimals === 0 ? `${label} must be a whole number` : `${label} may have at most ${decimals} decimal places`);
       if (v.min !== undefined && n < v.min) return say(`${label} must be at least ${v.min}`);
       if (v.max !== undefined && n > v.max) return say(`${label} must be at most ${v.max}`);
+      if (v.pattern && !matchesPattern(v.pattern, String(n)))
+        return { value: null, error: v.patternMessage || v.message || `${label} is not in the expected format` };
       return ok(n);
     }
     case 'date': {

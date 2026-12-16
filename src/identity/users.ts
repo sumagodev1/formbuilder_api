@@ -103,13 +103,6 @@ export async function addMember(
   return { userId: user!.id, membershipId: membership!.id, created, inviteUrl: showLink ? acceptUrl(inviteToken!) : null };
 }
 
-/* Ends every session of a user (password change, deactivation of the identity). */
-export const revokeUserSessions = (db: Db, userId: string, exceptSessionId?: string) =>
-  db.query(`UPDATE staff_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL AND id IS DISTINCT FROM $2`, [
-    userId,
-    exceptSessionId ?? null,
-  ]);
-
 /* Active members of a project who hold the Project Administrator role. */
 export async function activeAdminCount(db: Db, projectId: string, excludingMembershipId?: string): Promise<number> {
   const r = await one<{ n: number }>(
@@ -118,7 +111,7 @@ export async function activeAdminCount(db: Db, projectId: string, excludingMembe
      JOIN membership_roles mr ON mr.membership_id = m.id
      JOIN roles r ON r.id = mr.role_id AND r.system_key = 'project_admin'
      JOIN users u ON u.id = m.user_id
-     WHERE m.project_id = $1 AND m.status = 'ACTIVE' AND u.status <> 'INACTIVE' AND m.id IS DISTINCT FROM $2`,
+     WHERE m.project_id = $1 AND m.status = 'ACTIVE' AND u.status IN ('ACTIVE', 'INVITED') AND m.id IS DISTINCT FROM $2`,
     [projectId, excludingMembershipId ?? null],
     db,
   );
@@ -142,9 +135,10 @@ export async function membersOf(db: Db, projectId: string) {
     status: string;
     last_login_at: Date | null;
     created_at: Date;
+    mfa_enabled: boolean;
     roles: { id: string; name: string; system_key: string | null }[];
   }>(
-    `SELECT m.id AS membership_id, u.id AS user_id, u.name, u.email, u.status AS user_status, m.status, u.last_login_at, m.created_at,
+    `SELECT m.id AS membership_id, u.id AS user_id, u.name, u.email, u.status AS user_status, m.status, u.last_login_at, m.created_at, u.mfa_enabled,
             coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'name', r.name, 'system_key', r.system_key) ORDER BY r.name)
                      FILTER (WHERE r.id IS NOT NULL), '[]') AS roles
      FROM project_memberships m JOIN users u ON u.id = m.user_id

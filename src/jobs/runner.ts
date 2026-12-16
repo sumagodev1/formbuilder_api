@@ -4,6 +4,7 @@ import { utcToZoned } from '../lib/dates';
 import { logger } from '../lib/logger';
 import { runExports } from '../modules/exports';
 import { deliverDue, formLink, notify } from '../notifications/service';
+import { linkPending } from '../people/identity';
 import { storage } from '../services/storage';
 import { remindSubscriptions } from '../subscriptions/reminders';
 
@@ -148,6 +149,8 @@ export async function runJobsOnce(): Promise<void> {
       ['notifications', () => deliverDue()],
       ['clean-up', cleanUp],
       ['subscription-reminders', () => remindSubscriptions()],
+      /* Applications submitted before People existed (or whose link failed) join People. */
+      ['people', () => linkPending(20_000)],
     ] as const) {
       try {
         await job();

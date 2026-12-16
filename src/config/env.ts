@@ -43,6 +43,11 @@ const schema = z.object({
 
   /* Signs the sessions and one-time tokens (separate keys are derived from it per purpose). */
   SESSION_SECRET: z.string().min(48, 'SESSION_SECRET must be at least 48 characters'),
+  /*
+   * Encrypts the two-factor (TOTP) secrets and keys the recovery codes. Optional: derived from SESSION_SECRET when not
+   * set. Set it to rotate SESSION_SECRET without turning everyone's two-factor authentication off (it must never change).
+   */
+  MFA_ENCRYPTION_KEY: blank(z.string().min(32, 'MFA_ENCRYPTION_KEY must be at least 32 characters').optional()),
   SESSION_HOURS: z.coerce.number().positive().default(12),
   PLATFORM_SESSION_HOURS: z.coerce.number().positive().default(4),
   CANDIDATE_SESSION_HOURS: z.coerce.number().positive().default(24),

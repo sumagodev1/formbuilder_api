@@ -141,8 +141,9 @@ describe('dynamic RBAC', () => {
     expect((await call('get', '/manage/masters', m.token)).status).toBe(200);
     await call('put', `/manage/roles/${m.roleId}`, A.token).send({ name: role.name, permissions: [], fieldAccess: {}, recordScope: 'ALL' });
     expect((await call('get', '/manage/forms', m.token)).status).toBe(403);
+    /* Deactivated: their session in the project ends at once. */
     await call('post', `/manage/members/${m.membershipId}/status`, A.token).send({ status: 'INACTIVE' });
-    expect((await call('get', '/manage/context', m.token)).status).toBe(403);
+    expect((await call('get', '/manage/context', m.token)).status).toBe(401);
   });
 
   it('no privilege escalation: a member can only give what they have', async () => {
@@ -164,8 +165,9 @@ describe('dynamic RBAC', () => {
     const admin = members.find((m: { email: string }) => m.email === A.adminEmail);
     const roles = (await call('get', '/manage/roles', A.token)).body.data;
     const other = roles.find((r: { system_key: string | null; members: number }) => !r.system_key && r.members > 0);
+    /* Nobody changes their own roles (so the last administrator cannot demote themself either). */
     const demote = await call('patch', `/manage/members/${admin.membership_id}`, A.token).send({ roleIds: [other.id] });
-    expect(demote.status).toBe(409);
+    expect(demote.status).toBe(403);
     expect((await call('post', `/manage/members/${admin.membership_id}/status`, A.token).send({ status: 'INACTIVE' })).status).toBe(409);
     const del = await call('delete', `/manage/roles/${other.id}`, A.token);
     expect(del.status).toBe(409);

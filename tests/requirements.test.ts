@@ -9,7 +9,7 @@ import { schemaIssues } from '../src/forms/schema-check';
 import { runExports } from '../src/modules/exports';
 import { deliverDue } from '../src/notifications/service';
 import { testOutbox } from '../src/services/mailer';
-import { API, anonymousApplication, app, BASIC_FIELDS, call, createProject, lastCode, memberWith, publishedForm, schemaOf, submitAnonymous, superAdmin, unique, useDatabase, type TestProject } from './helpers/setup';
+import { API, anonymousApplication, app, BASIC_FIELDS, call, createProject, lastCode, memberWith, publishedForm, schemaOf, staffToken, submitAnonymous, superAdmin, unique, useDatabase, type TestProject } from './helpers/setup';
 
 useDatabase();
 
@@ -49,8 +49,10 @@ describe('Super Admin and project administrators', () => {
     expect(second.status).toBe(201);
     const r = await call('patch', `/platform/projects/${A.id}/admins/${first}`, root).send({ status: 'INACTIVE' });
     expect(r.status).toBe(200);
-    expect((await call('get', '/manage/context', A.token)).status).toBe(403);
+    /* Removing the access ends their session in the project at once. */
+    expect((await call('get', '/manage/context', A.token)).status).toBe(401);
     await call('patch', `/platform/projects/${A.id}/admins/${first}`, root).send({ status: 'ACTIVE' });
+    A.token = await staffToken(A.adminEmail, A.id);
     expect((await call('get', '/manage/context', A.token)).status).toBe(200);
   });
 

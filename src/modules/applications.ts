@@ -4,6 +4,7 @@ import { checkAnswers, locatedFields, progressOf, type AnswerValue, type Answers
 import { catalogOf, displayValue, labelsFor, SYSTEM_COLUMNS, visibleValue, type CatalogField, type Labels } from '../applications/catalog';
 import { configFor, dashboardConfigSchema, defaultConfig, filterProblems, unknownKeys, type DashboardConfig } from '../applications/dashboard-config';
 import { buildWhere, criteriaSchema, filtersParam, orderBy, STAGES, viewable, type Criteria } from '../applications/query';
+import { takenUniqueAnswers } from '../applications/unique';
 import { formById, labelSnapshot, mastersFor, todayFor, versionById } from '../forms/service';
 import { Api } from '../http/api';
 import type { StaffContext } from '../http/auth';
@@ -670,6 +671,17 @@ api.delete('/manage/applications/:id', { auth: 'staff', permission: 'application
 api.post('/manage/applications/:id/restore', { auth: 'staff', permission: 'applications.restore', summary: 'Restore an application from the trash', params: idParams }, async ({ db, staff, params, req }) => {
   const a = await appFor(db, staff, params.id, { lock: true, trash: true });
   if (!a.deleted_at) throw AppError.conflict('This application is not in the trash.');
+  /* While it was in the trash its unique answers were free: one taken since then would make a duplicate. */
+  if (a.status === 'SUBMITTED') {
+    const v = await versionById(db, a.version_id);
+    const taken = await takenUniqueAnswers(db, { id: a.id, projectId: staff.project.id, formId: a.form_id }, v.schema, a.answers);
+    if (taken.length)
+      throw AppError.conflict(
+        `This application cannot be restored: its ${taken.map((t) => `“${t.field.label}”`).join(', ')} ${taken.length === 1 ? 'is' : 'are'} now used by ${[...new Set(taken.map((t) => t.takenBy ?? 'another application'))].join(', ')}. Change or delete that application first.`,
+        ERROR_CODES.CONFLICT,
+        { taken: taken.map((t) => ({ field: t.field.key, label: t.field.label, takenBy: t.takenBy })) },
+      );
+  }
   await db.query(`UPDATE applications SET deleted_at = NULL, deleted_by = NULL WHERE id = $1`, [a.id]);
   await db.query(`INSERT INTO application_history (project_id, application_id, kind, actor_kind, actor_id, actor_label) VALUES ($1, $2, 'RESTORED', 'STAFF', $3, $4)`, [staff.project.id, a.id, staff.id, `${staff.name} <${staff.email}>`]);
   await audit(db, req, { projectId: staff.project.id, action: 'application.restored', resource: 'application', resourceId: a.id, actor: staffActor(staff) });

@@ -5,9 +5,13 @@ import { Api } from '../http/api';
 import type { StaffContext } from '../http/auth';
 import { AppError, describeDependencies } from '../http/errors';
 import { created, ok } from '../http/respond';
-import { activeAdminCount, addMember, checkUserLimit, issueUserToken, membersOf, acceptUrl } from '../identity/users';
-import { passwordSchema } from '../lib/passwords';
+import { activeAdminCount, addMember, checkUserLimit, issueUserToken, membersOf, acceptUrl, resetUrl } from '../identity/users';
+import { clearMfa, endProjectSessions, isProjectAdmin, SESSION_END } from '../identity/security';
+import { listQuery, offset, pageMeta, contains } from '../lib/paging';
+import { passwordMatches, passwordSchema } from '../lib/passwords';
 import { email, idParams, optionalText, text, uuid } from '../lib/text';
+import { deviceOf } from '../lib/user-agent';
+import { withSystem } from '../db/pool';
 import { FIELD_LEVELS, isPermission, PERMISSIONS } from '../rbac/permissions';
 import { audit, staffActor } from '../services/audit';
 import { sendMail, systemMail } from '../services/mailer';
@@ -15,8 +19,11 @@ import { sendMail, systemMail } from '../services/mailer';
 /*
  * Members and roles of the active project. A project's administrators manage only their own project's memberships and
  * roles (every query runs in the project's tenant transaction). Safeguards:
- *  - no privilege escalation: a member who is not a Project Administrator can only create, change or assign roles whose
- *    permissions they hold themselves, and never the Project Administrator role;
+ *  - no privilege escalation: a member who is not a Project Administrator with full access (a Project Administrator
+ *    with an admin role of the Super Admin included) can only create, change or assign roles whose permissions they
+ *    hold themselves, never the Project Administrator role, and cannot act on a Project Administrator; nobody changes
+ *    their own roles;
+ *  - a Project Administrator's account (password, two-factor authentication) is the Super Admin's to manage;
  *  - the last active Project Administrator cannot be removed, deactivated or lose the role;
  *  - an assigned role cannot be deleted; a member with active assignments cannot be removed (deactivate instead).
  */
@@ -35,13 +42,17 @@ async function rolesOfProject(db: Db, ids: string[]) {
   );
 }
 
+/* A Project Administrator whom no admin role of the Super Admin limits: may give any role and act on other administrators. */
+const fullAdmin = (staff: StaffContext) => staff.access.isProjectAdmin && !staff.adminLimited;
+
 /* The roles may be given by this member: they exist in this project and grant nothing the member does not have. */
 async function assertAssignable(db: Db, staff: StaffContext, ids: string[]) {
   const found = await rolesOfProject(db, ids);
   if (found.length !== new Set(ids).size) throw AppError.validation([{ field: 'body.roleIds', message: 'Unknown role' }]);
-  if (staff.access.isProjectAdmin) return found;
+  if (fullAdmin(staff)) return found;
   for (const r of found) {
-    if (r.system_key === 'project_admin') throw AppError.forbidden('Only a Project Administrator can make someone a Project Administrator.');
+    if (r.system_key === 'project_admin')
+      throw AppError.forbidden(staff.access.isProjectAdmin ? 'Only a Project Administrator with full access can make someone a Project Administrator.' : 'Only a Project Administrator can make someone a Project Administrator.');
     const extra = r.perms.filter((p) => !staff.access.can(p));
     if (extra.length) throw AppError.forbidden(`You cannot give the role "${r.name}": it has permissions you do not have.`);
   }
@@ -114,6 +125,7 @@ api.patch(
   },
   async ({ db, staff, params, body, req }) => {
     const m = await membership(db, params.id);
+    if (m.id === staff.membershipId) throw AppError.forbidden('You cannot change your own roles. Ask another administrator.');
     const before = await rows<{ role_id: string }>(`SELECT role_id FROM membership_roles WHERE membership_id = $1`, [m.id], db);
     const beforeIds = before.map((r) => r.role_id);
     /* Taking a role away is changing it too: a member cannot remove roles they could not give. */
@@ -151,12 +163,14 @@ api.post(
     if (body.status === 'INACTIVE') {
       if (m.id === staff.membershipId) throw AppError.conflict('You cannot deactivate yourself.');
       if ((await isAdminMembership(db, m.id)) && (await activeAdminCount(db, staff.project.id, m.id)) === 0) throw AppError.conflict(LAST_ADMIN);
-      if (!staff.access.isProjectAdmin && (await isAdminMembership(db, m.id)))
-        throw AppError.forbidden('Only a Project Administrator can deactivate a Project Administrator.');
+      if (!fullAdmin(staff) && (await isAdminMembership(db, m.id)))
+        throw AppError.forbidden('Only a Project Administrator with full access can deactivate a Project Administrator.');
     }
     /* Activating someone takes a place of the user limit. */
     if (body.status === 'ACTIVE' && m.status !== 'ACTIVE') await checkUserLimit(db, staff.project.id);
     await db.query(`UPDATE project_memberships SET status = $2 WHERE id = $1`, [m.id, body.status]);
+    /* Their sessions in this project end at once (their other projects are not this project's to end). */
+    if (body.status === 'INACTIVE') await endProjectSessions(db, m.user_id, staff.project.id, SESSION_END.ACCESS_REMOVED);
     await audit(db, req, {
       projectId: staff.project.id,
       action: body.status === 'ACTIVE' ? 'member.activated' : 'member.deactivated',
@@ -184,15 +198,137 @@ api.delete('/manage/members/:id', { auth: 'staff', permission: 'users.remove', s
   const m = await membership(db, params.id);
   if (m.id === staff.membershipId) throw AppError.conflict('You cannot remove yourself.');
   const admin = await isAdminMembership(db, m.id);
-  if (admin && !staff.access.isProjectAdmin) throw AppError.forbidden('Only a Project Administrator can remove a Project Administrator.');
+  if (admin && !fullAdmin(staff)) throw AppError.forbidden('Only a Project Administrator with full access can remove a Project Administrator.');
   if (admin && (await activeAdminCount(db, staff.project.id, m.id)) === 0) throw AppError.conflict(LAST_ADMIN);
   const deps = [{ type: 'assigned applications', count: (await one<{ n: number }>(`SELECT count(*) AS n FROM application_assignments WHERE membership_id = $1`, [m.id], db))!.n }].filter((d) => d.count);
   if (deps.length)
     throw AppError.dependencies(`This member cannot be removed because they have ${describeDependencies(deps)}. Reassign them or deactivate the member instead.`, deps);
   await db.query(`DELETE FROM project_memberships WHERE id = $1`, [m.id]);
+  await endProjectSessions(db, m.user_id, staff.project.id, SESSION_END.ACCESS_REMOVED);
   await audit(db, req, { projectId: staff.project.id, action: 'member.removed', resource: 'membership', resourceId: m.id, actor: staffActor(staff), details: { userId: m.user_id, email: m.email } });
   return ok(null, 'Member removed');
 });
+
+/* ---------------------------------------------------------------------------------------------- members' security */
+
+/*
+ * A member's credentials, from the project: never your own (use your profile) and never a Project Administrator's (the
+ * Super Admin manages those). Two-factor authentication belongs to the person's account, so a project resets it only
+ * when the account works in this project alone.
+ */
+async function securityTarget(db: Db, staff: StaffContext, membershipId: string) {
+  const m = await membership(db, membershipId);
+  if (m.id === staff.membershipId) throw AppError.conflict('This is your own account: change it on your profile page.');
+  if (await withSystem((sys) => isProjectAdmin(sys, m.user_id)))
+    throw AppError.forbidden("A Project Administrator's account is managed by the Super Admin.");
+  return m;
+}
+
+api.post(
+  '/manage/members/:id/reset-password',
+  { auth: 'staff', permission: 'users.reset_password', summary: 'E-mail a member a password reset link', params: idParams },
+  async ({ db, staff, params, req }) => {
+    const m = await securityTarget(db, staff, params.id);
+    if (m.user_status === 'INVITED') throw AppError.conflict('This member has not accepted the invitation yet: send the invitation again instead.');
+    if (m.user_status !== 'ACTIVE') throw AppError.conflict('This account is not active.');
+    const token = await issueUserToken(db, m.user_id, 'RESET');
+    const url = resetUrl(token);
+    db.afterCommit(() => sendMail(systemMail.passwordReset(m.email, m.name, url)));
+    await audit(db, req, { projectId: staff.project.id, action: 'member.password_reset_sent', resource: 'membership', resourceId: m.id, actor: staffActor(staff), details: { userId: m.user_id } });
+    return ok({ link: !config.smtp.host ? url : null }, 'Reset link sent');
+  },
+);
+
+api.post(
+  '/manage/members/:id/sign-out',
+  { auth: 'staff', permission: 'users.sessions', summary: "End a member's sessions in this project", params: idParams },
+  async ({ db, staff, params, req }) => {
+    const m = await membership(db, params.id);
+    if (m.id === staff.membershipId) throw AppError.conflict('Use Sign out to end your own session.');
+    if (!fullAdmin(staff) && (await isAdminMembership(db, m.id))) throw AppError.forbidden('Only a Project Administrator with full access can sign out a Project Administrator.');
+    const n = await endProjectSessions(db, m.user_id, staff.project.id, SESSION_END.PROJECT_ADMIN);
+    await audit(db, req, { projectId: staff.project.id, action: 'member.signed_out', resource: 'membership', resourceId: m.id, actor: staffActor(staff), details: { userId: m.user_id, sessions: n } });
+    return ok({ sessions: n }, n ? `Signed out of ${n} session${n === 1 ? '' : 's'}` : 'The member had no open session in this project');
+  },
+);
+
+api.post(
+  '/manage/members/:id/reset-two-factor',
+  {
+    auth: 'staff',
+    permission: 'users.two_factor',
+    summary: "Reset a member's two-factor authentication (your password confirms it)",
+    params: idParams,
+    body: z.object({ password: z.string().min(1).max(200) }).strict(),
+  },
+  async ({ db, staff, params, body, req }) => {
+    const m = await securityTarget(db, staff, params.id);
+    const mine = await one<{ password_hash: string | null }>(`SELECT password_hash FROM users WHERE id = $1`, [staff.id], db);
+    if (!(await passwordMatches(body.password, mine?.password_hash))) throw AppError.validation([{ field: 'body.password', message: 'Your password is not correct' }]);
+    const other = await withSystem((sys) => one(`SELECT 1 FROM project_memberships WHERE user_id = $1 AND project_id <> $2 LIMIT 1`, [m.user_id, staff.project.id], sys));
+    if (other) throw AppError.conflict("This person's account is also used in other projects: ask the Super Admin to reset its two-factor authentication.");
+    const u = await one<{ mfa_enabled: boolean }>(`SELECT mfa_enabled FROM users WHERE id = $1 FOR UPDATE`, [m.user_id], db);
+    if (!u?.mfa_enabled) throw AppError.conflict('This member has no two-factor authentication to reset.');
+    await clearMfa(db, m.user_id);
+    await endProjectSessions(db, m.user_id, staff.project.id, SESSION_END.MFA_RESET);
+    await audit(db, req, { projectId: staff.project.id, action: 'member.mfa_reset', resource: 'membership', resourceId: m.id, actor: staffActor(staff), details: { userId: m.user_id } });
+    return ok(null, 'Two-factor authentication reset: the member sets it up again at the next sign-in, if it is required');
+  },
+);
+
+/* The sessions working in this project now (a session belongs to one project at a time). */
+api.get('/manage/sessions', { auth: 'staff', permission: 'users.sessions', summary: 'Open sessions in this project' }, async ({ db, staff }) => {
+  const list = await rows<{ id: string; user_id: string; name: string; email: string; membership_id: string | null; created_at: Date; last_seen_at: Date; expires_at: Date; ip: string | null; user_agent: string | null; auth_method: string }>(
+    `SELECT s.id, s.user_id, u.name, u.email, m.id AS membership_id, s.created_at, s.last_seen_at, s.expires_at, s.ip, s.user_agent, s.auth_method
+     FROM staff_sessions s JOIN users u ON u.id = s.user_id
+     LEFT JOIN project_memberships m ON m.user_id = s.user_id AND m.project_id = s.project_id
+     WHERE s.project_id = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+     ORDER BY s.last_seen_at DESC LIMIT 500`,
+    [staff.project.id],
+    db,
+  );
+  return ok(list.map(({ user_agent, ...x }) => ({ ...x, device: deviceOf(user_agent), current: x.id === staff.sessionId })));
+});
+
+api.post('/manage/sessions/:id/revoke', { auth: 'staff', permission: 'users.sessions', summary: 'End one session in this project', params: idParams }, async ({ db, staff, params, req }) => {
+  const sess = await one<{ id: string; user_id: string; membership_id: string | null }>(
+    `SELECT s.id, s.user_id, m.id AS membership_id FROM staff_sessions s
+     LEFT JOIN project_memberships m ON m.user_id = s.user_id AND m.project_id = s.project_id
+     WHERE s.id = $1 AND s.project_id = $2 AND s.revoked_at IS NULL AND s.expires_at > now() FOR UPDATE OF s`,
+    [params.id, staff.project.id],
+    db,
+  );
+  if (!sess) throw AppError.notFound('This session has ended already.');
+  if (sess.id === staff.sessionId) throw AppError.conflict('Use Sign out to end your own session.');
+  if (!fullAdmin(staff) && sess.membership_id && (await isAdminMembership(db, sess.membership_id)))
+    throw AppError.forbidden('Only a Project Administrator with full access can sign out a Project Administrator.');
+  await db.query(`UPDATE staff_sessions SET revoked_at = now(), revoke_reason = $2 WHERE id = $1`, [sess.id, SESSION_END.PROJECT_ADMIN]);
+  await audit(db, req, { projectId: staff.project.id, action: 'member.session_ended', resource: 'session', resourceId: sess.id, actor: staffActor(staff), details: { userId: sess.user_id } });
+  return ok(null, 'Session ended');
+});
+
+/* Sign-ins to this project, sign-outs and project switches, newest first (failed attempts name no project: the Super Admin sees them). */
+const SIGN_IN_ACTIONS = ['staff.login', 'staff.logout', 'staff.project_selected', 'staff.project_switched'];
+api.get(
+  '/manage/sign-ins',
+  { auth: 'staff', permission: 'audit.sign_ins', summary: 'Sign-in history of the project', query: listQuery(['created_at'] as const) },
+  async ({ db, staff, query }) => {
+    const params: unknown[] = [staff.project.id, SIGN_IN_ACTIONS];
+    let where = `l.project_id = $1 AND l.action = ANY($2::text[])`;
+    if (query.search) {
+      params.push(contains(query.search));
+      where += ` AND (l.actor_label ILIKE $3 OR l.ip ILIKE $3)`;
+    }
+    const total = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM audit_logs l WHERE ${where}`, params, db))!.n;
+    const list = await rows<{ id: string; action: string; actor_id: string | null; actor_label: string | null; details: Record<string, unknown> | null; ip: string | null; user_agent: string | null; created_at: Date }>(
+      `SELECT l.id, l.action, l.actor_id, l.actor_label, l.details, l.ip, l.user_agent, l.created_at FROM audit_logs l
+       WHERE ${where} ORDER BY l.created_at DESC, l.id DESC LIMIT ${query.limit} OFFSET ${offset(query)}`,
+      params,
+      db,
+    );
+    return ok(list.map(({ user_agent, ...x }) => ({ ...x, device: deviceOf(user_agent) })), 'Sign-ins', pageMeta(query, total));
+  },
+);
 
 /* ------------------------------------------------------------------------------------------------------------ roles */
 
@@ -218,7 +354,7 @@ async function assertForms(db: Db, ids: string[] | null) {
 }
 
 function assertGrantable(staff: StaffContext, permissions: string[]) {
-  if (staff.access.isProjectAdmin) return;
+  if (fullAdmin(staff)) return;
   const extra = permissions.filter((p) => !staff.access.can(p));
   if (extra.length) throw AppError.forbidden(`You cannot grant permissions you do not have: ${extra.join(', ')}`);
 }

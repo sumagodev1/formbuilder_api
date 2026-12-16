@@ -8,13 +8,44 @@ export interface PermissionDef {
   module: string;
   action: string;
   description: string;
+  /* The heading the Super Admin's admin-role matrix shows it under. */
+  group: PermissionGroup;
 }
+
+/* The headings of the permission matrix (admin roles of the Super Admin). */
+export const PERMISSION_GROUPS = [
+  { key: 'project', title: 'Project management' },
+  { key: 'users', title: 'User management' },
+  { key: 'operations', title: 'Project operations' },
+  { key: 'security', title: 'Security & administration' },
+] as const;
+export type PermissionGroup = (typeof PERMISSION_GROUPS)[number]['key'];
+
+const MODULE_GROUP: Record<string, PermissionGroup> = {
+  dashboard: 'project',
+  forms: 'project',
+  progress: 'project',
+  masters: 'project',
+  branding: 'project',
+  dashboard_settings: 'project',
+  notifications: 'project',
+  settings: 'project',
+  users: 'users',
+  roles: 'users',
+  applications: 'operations',
+  documents: 'operations',
+  reports: 'operations',
+  audit: 'security',
+};
+/* Members' access and credentials: under Security & administration, whatever their module. */
+const SECURITY_KEYS = new Set(['users.deactivate', 'users.reset_password', 'users.sessions', 'users.two_factor']);
 
 const P = (module: string, action: string, description: string): PermissionDef => ({
   key: `${module}.${action}`,
   module,
   action,
   description,
+  group: SECURITY_KEYS.has(`${module}.${action}`) ? 'security' : (MODULE_GROUP[module] ?? 'project'),
 });
 
 export const PERMISSIONS: readonly PermissionDef[] = [
@@ -47,6 +78,9 @@ export const PERMISSIONS: readonly PermissionDef[] = [
   P('users', 'edit', 'Change members and their roles'),
   P('users', 'deactivate', 'Deactivate and reactivate members'),
   P('users', 'remove', 'Remove members from the project'),
+  P('users', 'reset_password', 'Send members a password reset link'),
+  P('users', 'sessions', "See members' open sessions in the project and sign them out"),
+  P('users', 'two_factor', "Reset the two-factor authentication of members who work only in this project"),
   P('roles', 'view', 'See roles and their permissions'),
   P('roles', 'manage', 'Create, change and delete roles'),
   P('dashboard_settings', 'manage', 'Configure the dashboard and the application listing for everyone'),
@@ -54,6 +88,7 @@ export const PERMISSIONS: readonly PermissionDef[] = [
   P('notifications', 'view', 'See notification templates and the delivery log'),
   P('notifications', 'manage', 'Change notification templates'),
   P('audit', 'view', 'See the activity log'),
+  P('audit', 'sign_ins', 'See the sign-in history of the project'),
   P('settings', 'view', 'See project settings'),
   P('settings', 'edit', 'Change project settings (name, public path, default form, statuses)'),
 ];

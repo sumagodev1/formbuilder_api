@@ -23,14 +23,14 @@ describe('Super Admin', () => {
   it('suggests slugs, refuses reserved and duplicate ones', async () => {
     const root = await superAdmin();
     expect((await call('get', '/platform/slug-suggestion?name=Training%20Program%202026', root)).body.data.slug).toBe('training-program-2026');
-    const reserved = await call('post', '/platform/projects', root).send({ name: 'X', code: 'XRES', slug: 'manage', admin: { name: 'A', email: 'a@x.test' } });
+    const reserved = await call('post', '/platform/projects', root).send({ name: 'X', slug: 'manage', admin: { name: 'A', email: 'a@x.test' } });
     expect(reserved.status).toBe(422);
-    const api = await call('post', '/platform/projects', root).send({ name: 'X', code: 'XAPI', slug: 'api', admin: { name: 'A', email: 'a@x.test' } });
+    const api = await call('post', '/platform/projects', root).send({ name: 'X', slug: 'api', admin: { name: 'A', email: 'a@x.test' } });
     expect(api.status).toBe(422);
     await createProject(root, { slug: 'jobs' });
-    const dup = await call('post', '/platform/projects', root).send({ name: 'Jobs 2', code: 'JOBSTWO', slug: 'jobs', admin: { name: 'A', email: 'b@x.test' } });
+    const dup = await call('post', '/platform/projects', root).send({ name: 'Jobs 2', slug: 'jobs', admin: { name: 'A', email: 'b@x.test' } });
     expect(dup.status).toBe(409);
-    const dotted = await call('post', '/platform/projects', root).send({ name: 'X', code: 'XDOT', slug: 'abc.com', admin: { name: 'A', email: 'c@x.test' } });
+    const dotted = await call('post', '/platform/projects', root).send({ name: 'X', slug: 'abc.com', admin: { name: 'A', email: 'c@x.test' } });
     expect(dotted.status).toBe(422);
   });
 

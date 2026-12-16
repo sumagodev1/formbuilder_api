@@ -6,14 +6,13 @@ import { configFor } from '../applications/dashboard-config';
 import { buildWhere, criteriaSchema, type Criteria } from '../applications/query';
 import { formById } from '../forms/service';
 import { Api } from '../http/api';
-import { loadRoles, type StaffContext } from '../http/auth';
+import { loadMemberAccess, type StaffContext } from '../http/auth';
 import { AppError } from '../http/errors';
 import { created, ok } from '../http/respond';
 import { idParams } from '../lib/text';
 import { signFileLink } from '../lib/tokens';
 import { logger } from '../lib/logger';
 import { FILE_FORMAT_KEYS, FILE_FORMATS, tableFile, type FileFormat } from '../lib/table-file';
-import { Access } from '../rbac/access';
 import { levelRank } from '../rbac/permissions';
 import { audit, staffActor } from '../services/audit';
 import { storage } from '../services/storage';
@@ -211,7 +210,7 @@ export function runExports(): Promise<void> {
             );
             if (!m) throw new Error('The member no longer has access');
             const plan = await loadProjectPlan(db, job.project_id);
-            const access = new Access(await loadRoles(db, m.id, plan?.blocked));
+            const { access, adminLimited } = await loadMemberAccess(db, m.id, plan);
             if (!access.can('applications.export') || !access.can('applications.view')) throw new Error('The export permission was revoked');
             const project = (await one<{ code: string; name: string; slug: string; timezone: string; settings: Record<string, unknown>; active: boolean }>(
               `SELECT code, name, slug, timezone, settings, (status = 'ACTIVE' AND (expires_at IS NULL OR expires_at > now())) AS active FROM projects WHERE id = $1`,
@@ -220,7 +219,7 @@ export function runExports(): Promise<void> {
             ))!;
             /* A project deactivated or expired since the request: the job stops. */
             if (!project.active) throw new Error('The project is not active');
-            const staff: StaffContext = { id: m.user_id, name: m.name, email: m.email, sessionId: '', mustChangePassword: false, sessionProjectId: job.project_id, project: { id: job.project_id, ...project }, membershipId: m.id, access, plan };
+            const staff: StaffContext = { id: m.user_id, name: m.name, email: m.email, sessionId: '', mustChangePassword: false, sessionProjectId: job.project_id, project: { id: job.project_id, ...project }, membershipId: m.id, access, plan, adminLimited };
             const { data, count } = await buildFile(db, staff, { ...job.params, format: job.format });
             const key = storage.exportKey(job.project_id, job.id, FILE_FORMATS[job.format].extension);
             await storage.write(key, data, FILE_FORMATS[job.format].mime);

@@ -17,8 +17,21 @@ async function start(): Promise<void> {
   const server = http.createServer(createApp());
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 70_000;
-  server.listen(config.port, () => logger.info({ port: config.port, prefix: config.apiPrefix }, 'server listening'));
-  startJobs();
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      logger.fatal({ port: config.port }, `port ${config.port} is already in use: stop the other process using it, or set PORT in .env`);
+    } else if (err.code === 'EACCES') {
+      logger.fatal({ port: config.port }, `no permission to listen on port ${config.port}`);
+    } else {
+      logger.fatal({ err }, 'server error');
+    }
+    process.exit(1);
+  });
+  /* Jobs start only once the port is bound, so a copy that fails to start never runs them. */
+  server.listen(config.port, () => {
+    logger.info({ port: config.port, prefix: config.apiPrefix }, 'server listening');
+    startJobs();
+  });
 
   let stopping = false;
   const stop = (signal: string) => {

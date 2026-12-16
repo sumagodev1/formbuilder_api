@@ -7,7 +7,6 @@ import { DEFAULT_TEMPLATES } from '../notifications/defaults';
 
 export interface ProjectInput {
   name: string;
-  code: string;
   slug: string;
   description?: string | null;
   status?: 'ACTIVE' | 'INACTIVE';
@@ -27,18 +26,41 @@ export async function slugTaken(db: Db, slug: string, projectId?: string): Promi
   return !!r && r.project_id !== projectId;
 }
 
-/* The project, its public path and its Project Administrator role, in the caller's transaction. */
-export async function createProject(db: Db, p: ProjectInput, createdBy: string | null): Promise<string> {
+/* PRJ- and the number, at least four digits: PRJ-0001 … PRJ-9999, then PRJ-10000. */
+const formatProjectCode = (n: number): string => `PRJ-${String(n).padStart(4, '0')}`;
+
+/*
+ * The next project code, in the caller's transaction (migration 0010). The counter row stays locked until that transaction
+ * ends: a creation at the same time waits, then takes the following number; a creation that fails gives its number back.
+ * The first use creates the row, after the highest PRJ- code already present. A code that is somehow taken is skipped.
+ */
+async function nextProjectCode(db: Db): Promise<string> {
+  for (;;) {
+    const r = await one<{ n: number }>(
+      `INSERT INTO project_code_counter (id, next_value)
+       SELECT true, coalesce(max(substring(code FROM 5)::int), 0) + 2 FROM projects WHERE code ~ '^PRJ-[0-9]{1,9}$'
+       ON CONFLICT (id) DO UPDATE SET next_value = project_code_counter.next_value + 1
+       RETURNING next_value - 1 AS n`,
+      [],
+      db,
+    );
+    const code = formatProjectCode(r!.n);
+    if (!(await one(`SELECT 1 FROM projects WHERE code = $1`, [code], db))) return code;
+  }
+}
+
+/* The project, its public path and its Project Administrator role, in the caller's transaction. Its code is generated. */
+export async function createProject(db: Db, p: ProjectInput, createdBy: string | null): Promise<{ id: string; code: string }> {
   if (RESERVED_SLUGS.has(p.slug)) throw AppError.validation([{ field: 'body.slug', message: 'This path is reserved' }]);
   if (await slugTaken(db, p.slug)) throw AppError.conflict('This public path is already used by another project.', 'SLUG_TAKEN');
-  if (await one(`SELECT 1 FROM projects WHERE code = $1`, [p.code], db))
-    throw AppError.conflict('This project code is already used.', 'CODE_TAKEN');
+  /* Last before the insert: the counter stays locked for the rest of the transaction. */
+  const code = await nextProjectCode(db);
   const row = await one<{ id: string }>(
     `INSERT INTO projects (code, name, slug, description, status, timezone, max_submissions, max_users, max_storage_mb,
                            max_forms, plan_id, plan_started_at, expires_at, created_by)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
     [
-      p.code,
+      code,
       p.name,
       p.slug,
       p.description ?? null,
@@ -67,7 +89,7 @@ export async function createProject(db: Db, p: ProjectInput, createdBy: string |
       `INSERT INTO notification_templates (project_id, event, name, subject, body, enabled, recipients) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
       [id, t.event, t.name, t.subject, t.body, t.enabled, JSON.stringify(t.recipients)],
     );
-  return id;
+  return { id, code };
 }
 
 /*

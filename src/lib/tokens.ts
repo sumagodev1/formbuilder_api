@@ -54,6 +54,32 @@ export function readToken(audience: Audience, token: string): SessionClaims {
   }
 }
 
+/*
+ * The second step of a staff sign-in: the password was right, and the code of the authenticator app is still needed
+ * (verify), or two-factor authentication must be set up first (setup). It is no session and opens nothing else; it
+ * expires after a few minutes, and the account is checked again when it is used.
+ */
+export type MfaPurpose = 'verify' | 'setup';
+const MFA_KEY = keyFor('staff-mfa');
+export const MFA_TICKET_MINUTES = 10;
+
+export function signMfaTicket(userId: string, purpose: MfaPurpose): { ticket: string; expiresAt: string } {
+  const seconds = MFA_TICKET_MINUTES * 60;
+  const ticket = jwt.sign({ purpose }, MFA_KEY, { algorithm: 'HS256', subject: userId, audience: 'staff-mfa', issuer: ISSUER, expiresIn: seconds });
+  return { ticket, expiresAt: new Date(Date.now() + seconds * 1000).toISOString() };
+}
+
+/* The user of a ticket for this purpose; otherwise the sign-in starts again. */
+export function readMfaTicket(ticket: string, purpose: MfaPurpose): string {
+  try {
+    const p = jwt.verify(ticket, MFA_KEY, { algorithms: ['HS256'], audience: 'staff-mfa', issuer: ISSUER }) as jwt.JwtPayload;
+    if (!p.sub || p.purpose !== purpose) throw new Error('other purpose');
+    return p.sub;
+  } catch {
+    throw AppError.unauthorized('Your sign-in has expired. Please sign in again.', 'MFA_EXPIRED');
+  }
+}
+
 /* A one-time token (256 bits, URL-safe) and what the database keeps of it. */
 export const newOneTimeToken = () => crypto.randomBytes(32).toString('base64url');
 export const hashOneTime = (token: string) => crypto.createHmac('sha256', ONE_TIME_KEY).update(token).digest('hex');

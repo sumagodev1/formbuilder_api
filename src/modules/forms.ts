@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { one, rows, type Db, type TxClient } from '../db/pool';
-import type { FormSchema } from '../engine';
+import { invalidPatterns, type FormSchema } from '../engine';
 import { emptySchema, formSchemaSchema, schemaIssues, type CheckEnv, type SchemaIssue } from '../forms/schema-check';
 import { availabilityOf, FORM_COLUMNS, formById, indexFields, mastersFor, versionById, type FormRow } from '../forms/service';
 import { Api } from '../http/api';
@@ -391,6 +391,17 @@ api.put(
     const f = await formById(db, params.id, true);
     if (f.state === 'ARCHIVED') throw AppError.conflict('An archived form cannot be edited. Unarchive it first.');
     const schema = parseSchema(body.schema);
+    /* Other problems only hold back publication; an invalid pattern is not saved at all (the builder refuses it too). */
+    const badPatterns = invalidPatterns(schema);
+    if (badPatterns.length) {
+      const where = (p: (typeof badPatterns)[number]) => `"${p.field.label || p.field.key}"${p.group ? ` (in "${p.group.label || p.group.key}")` : ''}`;
+      throw new AppError(
+        422,
+        `Invalid regular expression in ${where(badPatterns[0]!)}. Please check the syntax.`,
+        ERROR_CODES.VALIDATION_ERROR,
+        badPatterns.map((p) => ({ field: p.path, message: `${where(p)}: ${p.problem}` })),
+      );
+    }
     let draft = await draftOf(db, f.id);
     if (!draft) {
       if (body.revision !== 0) throw AppError.conflict('The draft was published or discarded in the meantime. Reload the form.', ERROR_CODES.STALE_REVISION);

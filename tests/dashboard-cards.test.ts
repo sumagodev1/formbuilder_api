@@ -15,7 +15,7 @@ describe('dashboard cards open the records they count', () => {
     await withSystem((db) => db.query(`UPDATE projects SET expires_at = now() - interval '1 day' WHERE id = $1`, [lapsed.id]));
     const plan = await call('post', '/platform/plans', root).send({ name: `Short ${unique()}`, durationDays: 10 });
     expect(plan.status).toBe(201);
-    const soon = await call('post', '/platform/projects', root).send({ name: `Soon ${unique()}`, code: unique('E').toUpperCase().slice(0, 12), planId: plan.body.data.id, admin: { name: 'Owner', email: `${unique('o')}@example.test` } });
+    const soon = await call('post', '/platform/projects', root).send({ name: `Soon ${unique()}`, planId: plan.body.data.id, admin: { name: 'Owner', email: `${unique('o')}@example.test` } });
     expect(soon.status).toBe(201);
 
     const totals = (await call('get', '/platform/dashboard', root)).body.data.totals;

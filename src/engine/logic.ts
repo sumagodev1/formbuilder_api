@@ -43,6 +43,18 @@ export const isInput = (f: Pick<FieldDef, 'type'>) => !isDecorative(f) && !isSys
 /* A field that has a stored value of any kind. */
 export const hasValue = (f: Pick<FieldDef, 'type'>) => !isDecorative(f);
 
+/*
+ * The pages of a form with several pages that have no form field: nothing but headings, paragraphs and dividers, or only
+ * inactive fields (which applicants never see). Such a form is not published; the builder and the server use this same
+ * list, and the pages are never deleted for anyone. A form of one page is covered by "at least one active field".
+ */
+export function emptyPages(schema: FormSchema): { index: number; page: PageDef }[] {
+  if (schema.pages.length < 2) return [];
+  return schema.pages.flatMap((page, index) =>
+    page.sections.some((s) => s.fields.some((f) => !isDecorative(f) && f.active !== false)) ? [] : [{ index, page }],
+  );
+}
+
 export function isEmpty(v: AnswerValue | undefined): boolean {
   if (v === undefined || v === null) return true;
   if (typeof v === 'string') return v.trim() === '';

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { config } from '../config';
+import { takenUniqueAnswers } from '../applications/unique';
 import { lockKey, one, rows, type Db, type TxClient } from '../db/pool';
 import {
   checkAnswers,
@@ -24,6 +25,7 @@ import { hashPassword, passwordMatches, passwordSchema } from '../lib/passwords'
 import { email, MOBILE_RE, normaliseMobile, text, uuid } from '../lib/text';
 import { hashOneTime, hashOtp, newOneTimeToken, otpMatches, randomOtp, signFileLink, signToken } from '../lib/tokens';
 import { formLink, notify, securityMail } from '../notifications/service';
+import { linkSubmitted } from '../people/identity';
 import { audit } from '../services/audit';
 import { sendMail, systemMail } from '../services/mailer';
 import { scanUpload } from '../services/scanner';
@@ -730,8 +732,6 @@ api.delete('/public/p/:projectSlug/:formSlug/application/files/:docId', { auth: 
 
 /* ------------------------------------------------------------------------------------------------------- submit */
 
-const normalisedUnique = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : String(v));
-
 /*
  * The final submission, in one transaction under the form's row lock: ownership, availability (schedule, pause, grace),
  * the hard cap and project limit (atomic: the form row is locked, its counter updated in the same transaction), the whole
@@ -760,20 +760,8 @@ api.post(
     const r = checkAnswers(v.schema, {}, { ctx, stored: app.answers, scope: { kind: 'all' } });
     Object.assign(r.errors, await checkDocuments(db, app, v.schema, r.answers));
     if (r.errors._eligibility) throw AppError.validation([{ field: 'answers._eligibility', message: r.errors._eligibility }], r.errors._eligibility);
-    for (const { field } of locatedFields(v.schema)) {
-      const scope = field.validation?.unique;
-      const value = r.answers[field.key];
-      if (!scope || value === undefined || value === null || value === '' || r.errors[field.key]) continue;
-      const norm = normalisedUnique(value);
-      await lockKey(db, `unique:${l.project.id}:${scope === 'form' ? l.form.id : '*'}:${field.key}:${norm}`);
-      const taken = await one(
-        `SELECT 1 FROM applications WHERE project_id = $1 AND status = 'SUBMITTED' AND id <> $2 AND ($3::uuid IS NULL OR form_id = $3)
-           AND lower(answers ->> $4) = $5 LIMIT 1`,
-        [l.project.id, app.id, scope === 'form' ? l.form.id : null, field.key, norm],
-        db,
-      );
-      if (taken) r.errors[field.key] = field.validation?.message || `${field.label}: this value has already been used in another application`;
-    }
+    for (const { field } of await takenUniqueAnswers(db, { id: app.id, projectId: l.project.id, formId: l.form.id }, v.schema, r.answers, (k) => !!r.errors[k]))
+      r.errors[field.key] = field.validation?.message || `${field.label}: this value has already been used in another application`;
     if (Object.keys(r.errors).length) throw fail422(r.errors, 'Your application is not complete');
     await db.query(`UPDATE forms SET submitted_count = submitted_count + 1 WHERE id = $1`, [l.form.id]);
     /* One sequence per project: numbers never repeat across the project's forms (the row lock is held only to commit). */
@@ -802,6 +790,8 @@ api.post(
       candidateEmail: contact,
       vars: baseVars(l, { candidateName: owner.candidate?.name ?? nameAnswer(answers), candidateEmail: contact, number, submittedAt: done.submitted_at }),
     });
+    /* The applicant joins People (Super Admin) once this is committed; a failure there never fails the submission. */
+    db.afterCommit(() => linkSubmitted(app.id));
     await audit(db, req, { projectId: l.project.id, action: 'application.submitted', resource: 'application', resourceId: app.id, actor: { kind: 'CANDIDATE', id: owner.candidate?.id ?? null }, details: { formId: l.form.id, number, version: v.version_no } });
     return ok({ number, submittedAt: done.submitted_at, status: 'SUBMITTED', alreadySubmitted: false, message: l.form.messages.success ?? null }, 'Application submitted');
   },

@@ -1,4 +1,4 @@
-import { LIMITS } from './types';
+import { LIMITS, type FieldDef, type FieldType, type FormSchema } from './types';
 
 /*
  * Administrators may give a field a regular expression. JavaScript's engine backtracks, so a pattern such as (a+)+ can
@@ -88,6 +88,39 @@ export function patternProblem(source: string): string | null {
   }
   if (unbounded > 3) return 'Use at most three unbounded repetitions (*, +) in a pattern';
   return null;
+}
+
+/* The field types whose answer a pattern checks: the text as given, a number as it is saved (12.5, not 12.50). */
+export const PATTERN_TYPES: readonly FieldType[] = ['text', 'textarea', 'email', 'phone', 'url', 'number'];
+
+export interface PatternFault {
+  /* As in the schema issues: fields.<key>.validation.pattern, or fields.<key>.repeater.fields.<i>.validation.pattern. */
+  path: string;
+  field: FieldDef;
+  /* The repeating group the field belongs to. */
+  group?: FieldDef;
+  problem: string;
+}
+
+/*
+ * The patterns of a schema that cannot be used (fields of repeating groups included): a draft with one is not saved, in
+ * the builder or by the server. A pattern stays optional (none, or ''); a field of another type ignores its pattern.
+ */
+export function invalidPatterns(schema: FormSchema): PatternFault[] {
+  const out: PatternFault[] = [];
+  const check = (field: FieldDef, path: string, group?: FieldDef) => {
+    const source = field.validation?.pattern;
+    if (!source || !PATTERN_TYPES.includes(field.type)) return;
+    const problem = patternProblem(source);
+    if (problem) out.push({ path: `${path}.validation.pattern`, field, group, problem });
+  };
+  for (const page of schema.pages)
+    for (const section of page.sections)
+      for (const field of section.fields) {
+        check(field, `fields.${field.key}`);
+        if (field.type === 'repeater') (field.repeater?.fields ?? []).forEach((c, i) => check(c, `fields.${field.key}.repeater.fields.${i}`, field));
+      }
+  return out;
 }
 
 /* Whether the whole value matches a pattern that passed patternProblem. */
