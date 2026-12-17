@@ -17,6 +17,7 @@ import { audit, sameValue, staffActor } from '../services/audit';
 import { smsConfigured } from '../services/sms';
 import { zodDetails } from '../http/middleware';
 import { env } from '../config/env';
+import { optionalRichText } from '../lib/rich-html';
 
 /*
  * Forms of the project and their versions. The builder edits the one DRAFT version of a form (created from the published
@@ -133,7 +134,7 @@ api.post(
     permission: 'forms.create',
     summary: 'Create a form (with an empty draft)',
     status: 201,
-    body: z.object({ name: text('Name', 150), slug: formSlug.optional(), description: optionalText('Description', 2000), authMode: z.enum(AUTH_MODES).default('ANONYMOUS') }).strict(),
+    body: z.object({ name: text('Name', 150), slug: formSlug.optional(), description: optionalRichText('Description', 2000), authMode: z.enum(AUTH_MODES).default('ANONYMOUS') }).strict(),
   },
   async ({ db, staff, body, req }) => {
     const slug = body.slug ?? suggestSlug(body.name);
@@ -215,7 +216,7 @@ const brandingOverride = z
     title: optionalText('Title', 150),
     headline: optionalText('Headline', 200),
     subheadline: optionalText('Sub-headline', 300),
-    description: optionalText('Description', 5000),
+    description: optionalRichText('Description', 5000),
     primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional(),
     secondaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional(),
     backgroundColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional(),
@@ -236,7 +237,7 @@ api.patch(
     body: z
       .object({
         name: text('Name', 150).optional(),
-        description: optionalText('Description', 2000),
+        description: optionalRichText('Description', 2000),
         authMode: z.enum(AUTH_MODES).optional(),
         timezone: z.string().refine(isTimeZone, 'Unknown time zone').optional(),
         opensLocal: localTime.nullable().optional(),

@@ -1,5 +1,7 @@
 import sanitizeHtml from 'sanitize-html';
-import { isRichHtml, richClasses, richExternal, richHref, richSrc, richStyle, RICH_ATTRIBUTES, RICH_CLASSES, RICH_STYLES, RICH_TAGS } from '../engine';
+import { z } from 'zod';
+import { DESCRIPTION_TAGS, isRichHtml, richClasses, richExternal, richHref, richHtmlMax, richPlainText, richSrc, richStyle, RICH_ATTRIBUTES, RICH_CLASSES, RICH_STYLES, RICH_TAGS } from '../engine';
+import { hasControlChars } from './text';
 
 /*
  * Cleans a rich text of the website (HTML from the text editor) against the engine's vocabulary (engine/rich.ts) before
@@ -11,9 +13,9 @@ import { isRichHtml, richClasses, richExternal, richHref, richSrc, richStyle, RI
 
 const DIGITS = /^\d{1,5}$/;
 
-const OPTIONS: sanitizeHtml.IOptions = {
-  allowedTags: [...RICH_TAGS],
-  allowedAttributes: Object.fromEntries(RICH_TAGS.map((t) => [t, [...(RICH_ATTRIBUTES[t] ?? []), ...(RICH_CLASSES[t] ? ['class'] : []), ...(RICH_STYLES[t] ? ['style'] : [])]])),
+const optionsFor = (tags: readonly string[]): sanitizeHtml.IOptions => ({
+  allowedTags: [...tags],
+  allowedAttributes: Object.fromEntries(tags.map((t) => [t, [...(RICH_ATTRIBUTES[t] ?? []), ...(RICH_CLASSES[t] ? ['class'] : []), ...(RICH_STYLES[t] ? ['style'] : [])]])),
   allowedSchemes: ['http', 'https', 'mailto', 'tel'],
   allowedSchemesAppliedToAttributes: ['href', 'src'],
   allowProtocolRelative: false,
@@ -57,9 +59,50 @@ const OPTIONS: sanitizeHtml.IOptions = {
   },
   /* A picture whose address was not a project file is dropped. */
   exclusiveFilter: (frame) => frame.tag === 'img' && !frame.attribs.src,
-};
+});
+const OPTIONS = optionsFor(RICH_TAGS);
+const DESCRIPTION_OPTIONS = optionsFor(DESCRIPTION_TAGS);
 
 export function sanitizeRichHtml(value: string): string {
   if (!isRichHtml(value)) return value;
   return sanitizeHtml(value, OPTIONS).trim();
 }
+
+/*
+ * A description: formatted text from the description editor (DESCRIPTION_TAGS: no headings, tables or pictures; links
+ * to other sites open in a new tab), or plain text as before. Tags outside the list are dropped with their markup and
+ * keep their text.
+ */
+export function sanitizeDescriptionHtml(value: string): string {
+  if (!isRichHtml(value)) return value;
+  return sanitizeHtml(value, DESCRIPTION_OPTIONS).trim();
+}
+
+/*
+ * A description field of a request body. `max` counts the characters of its text, not of its formatting; the HTML may
+ * be up to richHtmlMax(max). It is cleaned before it is stored; '' and a text with no words (an emptied editor) are null.
+ */
+export const optionalRichText = (label: string, max: number) =>
+  z.preprocess(
+    (v) => (v === '' ? null : v),
+    z
+      .string({ invalid_type_error: `${label} must be text` })
+      .trim()
+      .max(richHtmlMax(max), `${label} must be at most ${max} characters`)
+      .refine((v) => !hasControlChars(v), `${label} contains characters that cannot be saved`)
+      .transform((v) => sanitizeDescriptionHtml(v).normalize('NFC'))
+      .refine((v) => richPlainText(v).length <= max, `${label} must be at most ${max} characters`)
+      .transform((v) => (richPlainText(v).trim() ? v : null))
+      .nullable()
+      .optional(),
+  );
+
+/* A description inside a form's structure (pages, sections): the same, but absent instead of null when empty. */
+export const richDescription = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(richHtmlMax(max))
+    .transform((v) => sanitizeDescriptionHtml(v))
+    .refine((v) => richPlainText(v).length <= max, `Must be at most ${max} characters`)
+    .transform((v) => (richPlainText(v).trim() ? v : undefined));

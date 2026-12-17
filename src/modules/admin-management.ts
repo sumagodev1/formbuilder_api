@@ -24,6 +24,7 @@ import { deviceOf } from '../lib/user-agent';
 import { isPermission, PERMISSION_GROUPS, PERMISSIONS } from '../rbac/permissions';
 import { audit, platformActor } from '../services/audit';
 import { sendMail, systemMail } from '../services/mailer';
+import { optionalRichText } from '../lib/rich-html';
 
 /*
  * Project Admin management (Super Admin): every Project Administrator of the platform in one place — their accounts,
@@ -500,7 +501,7 @@ api.get('/platform/admin-permissions', { auth: 'platform', summary: 'The permiss
 const roleBody = z
   .object({
     name: text('Role name', 80),
-    description: optionalText('Description', 500),
+    description: optionalRichText('Description', 500),
     permissions: z
       .array(z.string())
       .min(1, 'Choose at least one permission')

@@ -37,10 +37,19 @@ const SHORT: EditorTool[] = [...LINE, 'lists', 'alignment'];
 const LONG: EditorTool[] = [...SHORT, 'headings', 'fontSize', 'quotes', 'lines'];
 export const LEVEL_TOOLS: Record<RichLevel, readonly EditorTool[]> = { line: LINE, short: SHORT, long: LONG, full: [...LONG, 'tables', 'pictures'] };
 
+/*
+ * Descriptions (of projects, plans, forms and their pages, lists, roles…): formatted text with links, without
+ * headings, tables or pictures. Besides these tools the description editor offers the fonts of RICH_FONTS.
+ */
+export const DESCRIPTION_TOOLS: readonly EditorTool[] = ['emphasis', 'fontSize', 'colours', 'links', 'lists', 'alignment', 'quotes'];
+
 /* The tools of a field: what its level allows and the project has switched on (all when the project chose nothing). */
 export const toolsFor = (level: RichLevel, enabled?: readonly string[] | null): EditorTool[] => LEVEL_TOOLS[level].filter((t) => !enabled || enabled.includes(t));
 
 /* ------------------------------------------------------------------------------------------------ vocabulary */
+
+/* What a description may contain (a subset of RICH_TAGS). */
+export const DESCRIPTION_TAGS = ['p', 'br', 'strong', 'em', 'u', 's', 'a', 'span', 'mark', 'ul', 'ol', 'li', 'blockquote'] as const;
 
 export const RICH_TAGS = ['p', 'br', 'strong', 'em', 'u', 's', 'a', 'span', 'mark', 'ul', 'ol', 'li', 'h2', 'h3', 'h4', 'blockquote', 'hr', 'figure', 'figcaption', 'img', 'table', 'thead', 'tbody', 'tr', 'th', 'td'] as const;
 
@@ -69,9 +78,32 @@ const COLOUR =
   /^(#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}%?\s*,\s*\d{1,3}%?\s*,\s*\d{1,3}%?\s*(,\s*(0|1|0?\.\d{1,3})\s*)?\)|hsla?\(\s*\d{1,3}(\.\d{1,3})?\s*,\s*\d{1,3}(\.\d{1,3})?%\s*,\s*\d{1,3}(\.\d{1,3})?%\s*(,\s*(0|1|0?\.\d{1,3})\s*)?\))$/i;
 const WIDTH = /^\d{1,4}(\.\d{1,2})?(%|px)$/;
 const RATIO = /^\d{1,5}(\.\d{1,3})?\s*\/\s*\d{1,5}(\.\d{1,3})?$/;
+/*
+ * The fonts a text may be set in (descriptions offer them): common system fonts with fallbacks, as the editor writes
+ * them. Only these exact lists pass, with or without quotes around a name.
+ */
+export const RICH_FONTS = [
+  { label: 'Arial', value: 'Arial, Helvetica, sans-serif' },
+  { label: 'Georgia', value: 'Georgia, serif' },
+  { label: 'Times New Roman', value: 'Times New Roman, Times, serif' },
+  { label: 'Verdana', value: 'Verdana, Geneva, sans-serif' },
+  { label: 'Tahoma', value: 'Tahoma, Geneva, sans-serif' },
+  { label: 'Trebuchet MS', value: 'Trebuchet MS, Helvetica, sans-serif' },
+  { label: 'Courier New', value: 'Courier New, Courier, monospace' },
+] as const;
+const FONT = new RegExp(
+  `^(${RICH_FONTS.map((f) =>
+    f.value
+      .split(', ')
+      .map((name) => `['"]?${name}['"]?`)
+      .join('\\s*,\\s*'),
+  ).join('|')})$`,
+  'i',
+);
+
 /* Inline styles: property → allowed value, per tag. */
 export const RICH_STYLES: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
-  span: { color: COLOUR, 'background-color': COLOUR },
+  span: { color: COLOUR, 'background-color': COLOUR, 'font-family': FONT },
   figure: { width: WIDTH },
   img: { 'aspect-ratio': RATIO },
 };

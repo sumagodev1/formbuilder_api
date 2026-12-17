@@ -11,6 +11,7 @@ import { changeProjectSlug, createProject, deleteProject, projectStats } from '.
 import { isTimeZone, utcToZoned, zonedToUtc } from '../lib/dates';
 import { listQuery, offset, pageMeta, contains } from '../lib/paging';
 import { hashPassword, passwordMatches, passwordSchema } from '../lib/passwords';
+import { optionalRichText } from '../lib/rich-html';
 import { projectSlug, suggestSlug } from '../lib/slug';
 import { color, email, idParams, optionalPhone, optionalText, personName, text, uuid } from '../lib/text';
 import { signToken } from '../lib/tokens';
@@ -204,7 +205,7 @@ const projectBody = z
     /* Ignored: the code is generated (PRJ-0001, …). Still accepted, so a console that sends one keeps working. */
     code: z.string().max(100).optional(),
     slug: projectSlug.optional(),
-    description: optionalText('Description', 2000),
+    description: optionalRichText('Description', 2000),
     status: z.enum(['ACTIVE', 'INACTIVE']).default('ACTIVE'),
     timezone: timezone.default(env.APP_TIMEZONE),
     maxSubmissions: limit,
@@ -363,7 +364,7 @@ api.patch(
     body: z
       .object({
         name: text('Project name', 150).optional(),
-        description: optionalText('Description', 2000),
+        description: optionalRichText('Description', 2000),
         status: z.enum(['ACTIVE', 'INACTIVE', 'ARCHIVED']).optional(),
         timezone: timezone.optional(),
         slug: projectSlug.optional(),
