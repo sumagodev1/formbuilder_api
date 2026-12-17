@@ -98,6 +98,17 @@ describe('Platform settings: console theme', () => {
     expect((await call('put', '/platform/settings', root).send({ supportPhone: '' })).body.data.consoleTheme).toBe('COLOURED');
     expect((await call('put', '/platform/settings', root).send({ consoleTheme: 'LIGHT' })).body.data.consoleTheme).toBe('LIGHT');
   });
+
+  it('keeps the project workspace theme apart from the console theme', async () => {
+    const root = await superAdmin();
+    expect(['LIGHT', 'COLOURED']).toContain((await call('get', '/public/platform')).body.data.workspaceTheme);
+    expect((await call('put', '/platform/settings', root).send({ workspaceTheme: 'DARK' })).status).toBe(422);
+    const r = await call('put', '/platform/settings', root).send({ workspaceTheme: 'COLOURED', consoleTheme: 'LIGHT' });
+    expect(r.status).toBe(200);
+    expect(r.body.data).toMatchObject({ workspaceTheme: 'COLOURED', consoleTheme: 'LIGHT' });
+    expect((await call('get', '/public/platform')).body.data.workspaceTheme).toBe('COLOURED');
+    expect((await call('put', '/platform/settings', root).send({ workspaceTheme: 'LIGHT' })).body.data.workspaceTheme).toBe('LIGHT');
+  });
 });
 
 describe('Super Admin password change', () => {

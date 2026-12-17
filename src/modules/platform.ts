@@ -584,6 +584,8 @@ export const PLATFORM_DEFAULTS = {
   sidebarColor: '#1e1b4b',
   /* The Super Admin console's sidebar: white (LIGHT) or in the sidebar colour (COLOURED). */
   consoleTheme: 'LIGHT' as 'LIGHT' | 'COLOURED',
+  /* The project workspace's sidebar, the same choice. */
+  workspaceTheme: 'LIGHT' as 'LIGHT' | 'COLOURED',
   supportEmail: null as string | null,
   supportPhone: null as string | null,
   landingHeadline: null as string | null,
@@ -598,6 +600,7 @@ const platformSettings = z
     accentColor: color('Accent colour').optional(),
     sidebarColor: color('Sidebar colour').optional(),
     consoleTheme: z.enum(['LIGHT', 'COLOURED']).optional(),
+    workspaceTheme: z.enum(['LIGHT', 'COLOURED']).optional(),
     supportEmail: email.nullable().optional(),
     supportPhone: optionalPhone('Support phone', 'Enter a valid support phone number'),
     landingHeadline: optionalText('Landing page headline', 160),
