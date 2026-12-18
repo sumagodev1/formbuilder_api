@@ -2,6 +2,7 @@ import { config } from '../config';
 import { one, rows, withSystem, type Db, type TxClient } from '../db/pool';
 import { logger } from '../lib/logger';
 import { escapeHtml, layout, sendMail, type Mail } from '../services/mailer';
+import { expiredSql } from '../subscriptions/plans';
 import { fill, type NotificationEvent } from './defaults';
 
 /*
@@ -94,7 +95,7 @@ export function deliverDue(limit = 25): Promise<number> {
           await db.query(
             `UPDATE notification_logs l SET status = 'SKIPPED', last_error = 'The project is not active'
              FROM projects p WHERE p.id = l.project_id AND l.status = 'PENDING'
-               AND (p.status <> 'ACTIVE' OR (p.expires_at IS NOT NULL AND p.expires_at <= now()))`,
+               AND (p.status <> 'ACTIVE' OR ${expiredSql('p')})`,
           );
           const due = await rows<{ id: string; recipient: string; subject: string; body_html: string; body_text: string; attempts: number }>(
             `SELECT id, recipient, subject, body_html, body_text, attempts FROM notification_logs

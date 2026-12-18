@@ -110,6 +110,12 @@ const schema = z.object({
   FORM_MAX_PAGES: z.coerce.number().int().min(1).max(30).default(30),
   FORM_MAX_FIELDS: z.coerce.number().int().min(1).max(300).default(300),
 
+  /*
+   * Subscription plans. Off (the default): no project expires, no plan takes a module away and no limit applies; the
+   * console shows no plans. The plans, expiry dates and limits stay stored and apply again once this is switched on.
+   */
+  SUBSCRIPTIONS_ENABLED: flag(false),
+
   /* Background jobs (notifications, reminders, exports, clean-up) in this process. */
   JOBS_ENABLED: flag(true),
   JOBS_INTERVAL_SECONDS: z.coerce.number().int().min(5).max(3600).default(30),

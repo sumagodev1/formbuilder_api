@@ -16,7 +16,7 @@ import { scanUpload } from '../services/scanner';
 import { storage } from '../services/storage';
 import { DEFAULT_STATUSES } from './applications';
 import { appearanceFields, FONTS } from '../forms/appearance';
-import { LIMIT_COLUMNS, PLAN_JOIN } from '../subscriptions/plans';
+import { limitColumns, PLAN_JOIN } from '../subscriptions/plans';
 
 /*
  * Project settings (name, public path, time zone, default form, review statuses), branding (with inheritance: a form's
@@ -53,7 +53,7 @@ const contactSchema = z
 
 api.get('/manage/settings', { auth: 'staff', anyPermission: ['settings.view', 'branding.view'], summary: 'Project settings and branding' }, async ({ db, staff }) => {
   const p = await one(
-    `SELECT p.id, p.code, p.name, p.slug, p.description, p.timezone, p.default_form_id, p.settings, ${LIMIT_COLUMNS}, p.storage_bytes, p.expires_at, p.plan_id
+    `SELECT p.id, p.code, p.name, p.slug, p.description, p.timezone, p.default_form_id, p.settings, ${limitColumns()}, p.storage_bytes, p.expires_at, p.plan_id
      FROM projects p ${PLAN_JOIN} WHERE p.id = $1`,
     [staff.project.id],
     db,

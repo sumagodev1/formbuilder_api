@@ -5,6 +5,7 @@ import { checkSite, defaultSite, featureIncluded, liveForms, mapRichTexts, siteA
 import { availabilityOf, FORM_COLUMNS, type FormRow } from '../forms/service';
 import { Api } from '../http/api';
 import { AppError } from '../http/errors';
+import { expiredSql, subscriptionsOn } from '../subscriptions/plans';
 import { created, ok } from '../http/respond';
 import { readUpload, singleFile, uploadedFile } from '../http/upload';
 import { detectFileType } from '../lib/file-type';
@@ -99,7 +100,7 @@ async function keepVersion(db: Db, projectId: string, site: SiteConfig, by: stri
 api.get('/manage/website', { auth: 'staff', feature: 'website', anyPermission: ['branding.view', 'branding.edit'], summary: 'The project website: draft, publication and settings' }, async ({ db, staff }) => {
   const w = await websiteRow(db, staff.project.id);
   const p = (await one<{ default_form_id: string | null; status: string; expired: boolean; settings: Record<string, unknown> }>(
-    `SELECT default_form_id, status, (expires_at IS NOT NULL AND expires_at <= now()) AS expired, settings FROM projects WHERE id = $1`,
+    `SELECT default_form_id, status, ${expiredSql('')} AS expired, settings FROM projects WHERE id = $1`,
     [staff.project.id],
     db,
   ))!;
@@ -288,7 +289,7 @@ api.get(
     if (!/^[a-z0-9-]{1,60}$/.test(slug)) throw AppError.notFound('This page does not exist.');
     const p = await withSystem((db) =>
       one<{ project_id: string; is_primary: boolean; slug: string; name: string; status: string; expired: boolean; plan_features: Record<string, unknown> | null }>(
-        `SELECT ps.project_id, ps.is_primary, p.slug, p.name, p.status, (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired,
+        `SELECT ps.project_id, ps.is_primary, p.slug, p.name, p.status, ${expiredSql('p')} AS expired,
                 sp.features AS plan_features
          FROM project_slugs ps JOIN projects p ON p.id = ps.project_id LEFT JOIN subscription_plans sp ON sp.id = p.plan_id
          WHERE ps.slug = $1`,
@@ -299,7 +300,7 @@ api.get(
     if (!p || p.status !== 'ACTIVE' || p.expired) throw AppError.notFound('This page does not exist.');
     const redirectTo = p.is_primary ? null : `/${p.slug}`;
     /* A plan without the website: visitors go straight to the default form. */
-    if (!featureIncluded(p.plan_features, 'website')) return ok({ mode: 'form' as const, redirectTo });
+    if (subscriptionsOn() && !featureIncluded(p.plan_features, 'website')) return ok({ mode: 'form' as const, redirectTo });
     return withTenant(p.project_id, async (db) => {
       const w = await one<{ enabled: boolean; published: SiteConfig | null }>(`SELECT enabled, published FROM project_websites WHERE project_id = $1`, [p.project_id], db);
       if (!w?.enabled || !w.published) return ok({ mode: 'form' as const, redirectTo });

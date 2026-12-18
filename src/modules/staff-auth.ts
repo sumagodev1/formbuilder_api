@@ -14,7 +14,7 @@ import { matchTotp, newTotpSecret, openSecret, otpauthUrl, sealSecret, toBase32 
 import { audit, staffActor } from '../services/audit';
 import { sendMail, systemMail } from '../services/mailer';
 import { PERMISSIONS } from '../rbac/permissions';
-import { LIMIT_COLUMNS, PLAN_JOIN, subscriptionOf } from '../subscriptions/plans';
+import { limitColumns, PLAN_JOIN, subscriptionOf, unexpiredSql } from '../subscriptions/plans';
 
 /*
  * The common login of every project administrator and staff member (/manage). One identity per e-mail; the session holds
@@ -32,7 +32,7 @@ export async function eligibleProjects(db: Db, userId: string) {
             coalesce(array_agg(r.name ORDER BY r.name) FILTER (WHERE r.id IS NOT NULL), '{}') AS roles
      FROM project_memberships m JOIN projects p ON p.id = m.project_id
      LEFT JOIN membership_roles mr ON mr.membership_id = m.id LEFT JOIN roles r ON r.id = mr.role_id
-     WHERE m.user_id = $1 AND m.status = 'ACTIVE' AND p.status = 'ACTIVE' AND (p.expires_at IS NULL OR p.expires_at > now())
+     WHERE m.user_id = $1 AND m.status = 'ACTIVE' AND p.status = 'ACTIVE' AND ${unexpiredSql('p')}
      GROUP BY p.id ORDER BY lower(p.name)`,
     [userId],
     db,
@@ -507,7 +507,7 @@ api.post(
 /* The active project as the workspace shows it: the member's permissions decide the sidebar, buttons and routes. */
 api.get('/manage/context', { auth: 'staff', allowPasswordChange: true, summary: 'Active project, roles and permissions' }, async ({ db, staff }) => {
   const project = await one(
-    `SELECT p.id, p.code, p.name, p.slug, p.description, p.timezone, p.settings, p.default_form_id, p.expires_at, ${LIMIT_COLUMNS}
+    `SELECT p.id, p.code, p.name, p.slug, p.description, p.timezone, p.settings, p.default_form_id, p.expires_at, ${limitColumns()}
      FROM projects p ${PLAN_JOIN} WHERE p.id = $1`,
     [staff.project.id],
     db,

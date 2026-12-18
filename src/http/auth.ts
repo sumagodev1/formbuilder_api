@@ -4,7 +4,7 @@ import { readToken, type SessionClaims } from '../lib/tokens';
 import { Access, type RoleGrant } from '../rbac/access';
 import { PERMISSION_KEYS } from '../rbac/permissions';
 import type { FieldLevel } from '../rbac/permissions';
-import { expiredMessage, projectPlan, type ProjectPlan } from '../subscriptions/plans';
+import { expiredMessage, expiredSql, projectPlan, type ProjectPlan } from '../subscriptions/plans';
 import { AppError } from './errors';
 
 /*
@@ -206,7 +206,7 @@ export async function loadStaffContext(db: Db, claims: SessionClaims, user: Staf
     plan_features: Record<string, unknown> | null;
   } & AdminRoleRow>(
     `SELECT m.id AS membership_id, m.status AS m_status, p.status AS p_status,
-            (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired, p.code, p.name, p.slug, p.timezone, p.settings,
+            ${expiredSql('p')} AS expired, p.code, p.name, p.slug, p.timezone, p.settings,
             p.expires_at, p.plan_id, sp.name AS plan_name, sp.features AS plan_features, ${ADMIN_ROLE_COLUMNS}
      FROM project_memberships m JOIN projects p ON p.id = m.project_id JOIN users u ON u.id = m.user_id
      LEFT JOIN subscription_plans sp ON sp.id = p.plan_id

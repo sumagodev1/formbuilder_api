@@ -16,7 +16,7 @@ import { color, email, idParams, optionalPhone, optionalText, personName, text, 
 import { signToken } from '../lib/tokens';
 import { audit, platformActor, sameValue } from '../services/audit';
 import { sendMail, systemMail } from '../services/mailer';
-import { LIMIT_COLUMNS, PLAN_JOIN, subscriptionOf } from '../subscriptions/plans';
+import { expiredSql, limitColumns, PLAN_JOIN, subscriptionOf, subscriptionsOn, unexpiredSql } from '../subscriptions/plans';
 
 /*
  * The Platform Super Admin (/super-admin): a realm of its own, never a project membership, so project administrators cannot
@@ -137,8 +137,9 @@ api.post('/platform/auth/logout', { auth: 'platform', summary: 'Sign out' }, asy
   return ok(null, 'Signed out');
 });
 
+/* `subscriptions`: whether subscription plans are switched on (off, the console shows no plans, expiry or limits). */
 api.get('/platform/auth/me', { auth: 'platform', summary: 'The signed-in Super Admin' }, async ({ admin }) =>
-  ok({ id: admin.id, name: admin.name, email: admin.email }),
+  ok({ id: admin.id, name: admin.name, email: admin.email, subscriptions: subscriptionsOn() }),
 );
 
 api.post(
@@ -159,15 +160,18 @@ api.post(
 
 /*
  * The groups of projects the dashboard counts, as conditions on projects `p`. The project list filters by the same
- * conditions (scope), so a dashboard card opens exactly the projects it counted.
+ * conditions (scope), so a dashboard card opens exactly the projects it counted. While subscriptions are off nothing
+ * expires: active and inactive go by the status alone, and no plan is expiring.
  */
-const PROJECT_SCOPES = {
-  active: `p.status = 'ACTIVE' AND (p.expires_at IS NULL OR p.expires_at > now())`,
-  inactive: `(p.status <> 'ACTIVE' OR (p.expires_at IS NOT NULL AND p.expires_at <= now()))`,
-  expiring: `p.plan_id IS NOT NULL AND p.expires_at > now() AND p.expires_at <= now() + interval '30 days'`,
-} as const;
+const projectScopes = () =>
+  ({
+    active: `p.status = 'ACTIVE' AND ${unexpiredSql('p')}`,
+    inactive: `(p.status <> 'ACTIVE' OR ${expiredSql('p')})`,
+    expiring: subscriptionsOn() ? `p.plan_id IS NOT NULL AND p.expires_at > now() AND p.expires_at <= now() + interval '30 days'` : 'false',
+  }) as const;
 
 api.get('/platform/dashboard', { auth: 'platform', summary: 'Platform totals' }, async ({ db }) => {
+  const PROJECT_SCOPES = projectScopes();
   const totals = await one(
     `SELECT (SELECT count(*) FROM projects) AS projects,
             (SELECT count(*) FROM projects p WHERE ${PROJECT_SCOPES.active}) AS active_projects,
@@ -183,7 +187,7 @@ api.get('/platform/dashboard', { auth: 'platform', summary: 'Platform totals' },
     db,
   );
   const top = await rows(
-    `SELECT p.id, p.name, p.code, p.status, (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired,
+    `SELECT p.id, p.name, p.code, p.status, ${expiredSql('p')} AS expired,
             count(a.id) FILTER (WHERE a.status = 'SUBMITTED' AND a.deleted_at IS NULL) AS submissions,
             count(a.id) FILTER (WHERE a.status = 'DRAFT' AND a.deleted_at IS NULL) AS drafts,
             max(a.updated_at) AS last_activity
@@ -233,12 +237,13 @@ api.get('/platform/slug-suggestion', { auth: 'platform', summary: 'Suggest a pub
  * win over the expiry; an active project whose expiry has passed is expired (closed until renewed). ACTIVE is the
  * dashboard's active scope; EXPIRED, INACTIVE and ARCHIVED together are its inactive scope.
  */
-const PROJECT_STATUSES = {
-  ACTIVE: PROJECT_SCOPES.active,
-  EXPIRED: `p.status = 'ACTIVE' AND p.expires_at IS NOT NULL AND p.expires_at <= now()`,
-  INACTIVE: `p.status = 'INACTIVE'`,
-  ARCHIVED: `p.status = 'ARCHIVED'`,
-} as const;
+const projectStatuses = () =>
+  ({
+    ACTIVE: projectScopes().active,
+    EXPIRED: `p.status = 'ACTIVE' AND ${expiredSql('p')}`,
+    INACTIVE: `p.status = 'INACTIVE'`,
+    ARCHIVED: `p.status = 'ARCHIVED'`,
+  }) as const;
 
 const projectsQuery = listQuery(['created_at', 'name', 'code', 'status'] as const).extend({
   /* ACTIVE: active and not expired; EXPIRED: active but past its expiry; INACTIVE and ARCHIVED whatever the expiry. */
@@ -257,8 +262,8 @@ api.get('/platform/projects', { auth: 'platform', summary: 'Projects with their 
     where.push(`(p.name ILIKE $${params.length} OR p.code ILIKE $${params.length} OR p.slug ILIKE $${params.length})`);
   }
   /* Fixed conditions, chosen by an enum: no client text reaches the SQL. */
-  if (query.status) where.push(`(${PROJECT_STATUSES[query.status]})`);
-  if (query.scope) where.push(`(${PROJECT_SCOPES[query.scope]})`);
+  if (query.status) where.push(`(${projectStatuses()[query.status]})`);
+  if (query.scope) where.push(`(${projectScopes()[query.scope]})`);
   if (query.planId === 'none') where.push('p.plan_id IS NULL');
   else if (query.planId) {
     params.push(query.planId);
@@ -267,8 +272,8 @@ api.get('/platform/projects', { auth: 'platform', summary: 'Projects with their 
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const total = (await one<{ n: number }>(`SELECT count(*) AS n FROM projects p ${w}`, params, db))!.n;
   const list = await rows<{ id: string }>(
-    `SELECT p.id, p.code, p.name, p.slug, p.status, p.timezone, p.expires_at, p.plan_id, sp.status AS plan_status, ${LIMIT_COLUMNS},
-            p.storage_bytes, p.created_at, (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired
+    `SELECT p.id, p.code, p.name, p.slug, p.status, p.timezone, p.expires_at, p.plan_id, sp.status AS plan_status, ${limitColumns()},
+            p.storage_bytes, p.created_at, ${expiredSql('p')} AS expired
      FROM projects p ${PLAN_JOIN} ${w} ORDER BY p.${query.sortBy} ${query.sortOrder}, p.id LIMIT ${query.limit} OFFSET ${offset(query)}`,
     params,
     db,
@@ -320,7 +325,7 @@ api.post('/platform/projects', { auth: 'platform', summary: 'Create a project wi
 async function projectDetail(db: Db, id: string) {
   const p = await one<Record<string, unknown>>(
     `SELECT id, code, name, slug, description, status, timezone, max_submissions, max_users, max_storage_mb, max_forms, storage_bytes,
-            plan_id, plan_started_at, expires_at, created_at, updated_at, (expires_at IS NOT NULL AND expires_at <= now()) AS expired
+            plan_id, plan_started_at, expires_at, created_at, updated_at, ${expiredSql('')} AS expired
      FROM projects WHERE id = $1`,
     [id],
     db,

@@ -1,3 +1,4 @@
+import { env } from '../config/env';
 import { one, type Db } from '../db/pool';
 import { allFeatures, blockedPermissions, featureOf, featureOfPermission, limitOf, PLAN_LIMITS, type PlanFeatures, type PlanLimitKey } from '../engine';
 import { AppError, ERROR_CODES } from '../http/errors';
@@ -7,6 +8,18 @@ import { AppError, ERROR_CODES } from '../http/errors';
  * whatever their roles say) and the limits that apply (the project's own value when a Super Admin set one, otherwise the
  * plan's). A project without a plan: every module, its own limits only.
  */
+/*
+ * Subscription plans switched on (SUBSCRIPTIONS_ENABLED). Off: no project expires, no plan takes a module away and no
+ * limit applies (the stored plans, expiry dates and limits are kept and apply again once it is switched on).
+ */
+export const subscriptionsOn = (): boolean => env.SUBSCRIPTIONS_ENABLED;
+
+const expiryColumn = (alias: string) => (alias ? `${alias}.expires_at` : 'expires_at');
+/* SQL: whether the project (`alias`; '' for the table's own column) has expired: never while subscriptions are off. */
+export const expiredSql = (alias = 'p') => (subscriptionsOn() ? `(${expiryColumn(alias)} IS NOT NULL AND ${expiryColumn(alias)} <= now())` : 'false');
+/* SQL: the opposite, it has not expired. */
+export const unexpiredSql = (alias = 'p') => (subscriptionsOn() ? `(${expiryColumn(alias)} IS NULL OR ${expiryColumn(alias)} > now())` : 'true');
+
 export interface ProjectPlan {
   id: string;
   name: string;
@@ -16,7 +29,7 @@ export interface ProjectPlan {
 }
 
 export function projectPlan(row: { plan_id: string | null; plan_name: string | null; plan_features: Record<string, unknown> | null }): ProjectPlan | null {
-  if (!row.plan_id) return null;
+  if (!row.plan_id || !subscriptionsOn()) return null;
   return { id: row.plan_id, name: row.plan_name ?? 'Plan', features: allFeatures(row.plan_features), blocked: blockedPermissions(row.plan_features) };
 }
 
@@ -58,16 +71,19 @@ export interface Limits {
   storage_bytes: number;
 }
 
-/* The limits that apply to `p` (projects) joined to `sp` (its plan). */
-export const LIMIT_COLUMNS = `sp.name AS plan_name, coalesce(p.max_forms, sp.max_forms) AS max_forms,
+/* The limits that apply to `p` (projects) joined to `sp` (its plan): none while subscriptions are off. */
+export const limitColumns = () =>
+  subscriptionsOn()
+    ? `sp.name AS plan_name, coalesce(p.max_forms, sp.max_forms) AS max_forms,
   coalesce(p.max_submissions, sp.max_submissions) AS max_submissions, coalesce(p.max_users, sp.max_users) AS max_users,
-  coalesce(p.max_storage_mb, sp.max_storage_mb) AS max_storage_mb`;
+  coalesce(p.max_storage_mb, sp.max_storage_mb) AS max_storage_mb`
+    : `NULL::text AS plan_name, NULL::int AS max_forms, NULL::int AS max_submissions, NULL::int AS max_users, NULL::int AS max_storage_mb`;
 export const PLAN_JOIN = 'LEFT JOIN subscription_plans sp ON sp.id = p.plan_id';
 
 /* `lock`: the project row stays locked until the transaction ends (two requests do not both take the last place). */
 export async function projectLimits(db: Db, projectId: string, lock = false): Promise<Limits> {
   const row = await one<Limits>(
-    `SELECT ${LIMIT_COLUMNS}, p.storage_bytes FROM projects p ${PLAN_JOIN} WHERE p.id = $1 ${lock ? 'FOR UPDATE OF p' : ''}`,
+    `SELECT ${limitColumns()}, p.storage_bytes FROM projects p ${PLAN_JOIN} WHERE p.id = $1 ${lock ? 'FOR UPDATE OF p' : ''}`,
     [projectId],
     db,
   );
@@ -116,7 +132,7 @@ export interface LimitUsage {
  */
 export async function subscriptionOf(db: Db, projectId: string) {
   const r = await one<Record<string, unknown> & { plan_id: string | null; expires_at: Date | null; expired: boolean; storage_bytes: string | number }>(
-    `SELECT p.plan_id, p.plan_started_at, p.expires_at, (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired, p.timezone, p.storage_bytes,
+    `SELECT p.plan_id, p.plan_started_at, p.expires_at, ${expiredSql('p')} AS expired, p.timezone, p.storage_bytes,
             p.max_forms AS own_max_forms, p.max_submissions AS own_max_submissions, p.max_users AS own_max_users, p.max_storage_mb AS own_max_storage_mb,
             sp.name, sp.description, sp.price, sp.currency, sp.billing_period, sp.duration_days, sp.features, sp.highlights, sp.reminder_days,
             sp.status AS plan_status, sp.max_forms AS plan_max_forms, sp.max_submissions AS plan_max_submissions, sp.max_users AS plan_max_users,

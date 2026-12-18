@@ -31,6 +31,7 @@ import { sendMail, systemMail } from '../services/mailer';
 import { scanUpload } from '../services/scanner';
 import { sendOtpSms } from '../services/sms';
 import { storage } from '../services/storage';
+import { expiredSql, limitColumns } from '../subscriptions/plans';
 
 /*
  * The candidate side: /{projectSlug}[/{formSlug}]. Every endpoint works in the tenant transaction of the project the
@@ -59,8 +60,7 @@ interface Loaded {
 async function load(db: Db, target: PublicTarget, lock = false): Promise<Loaded> {
   const form = await formById(db, target.formId, lock);
   const project = (await one<Loaded['project']>(
-    `SELECT p.id, p.name, p.slug, p.status, (p.expires_at IS NOT NULL AND p.expires_at <= now()) AS expired, p.settings,
-            coalesce(p.max_submissions, sp.max_submissions) AS max_submissions, coalesce(p.max_storage_mb, sp.max_storage_mb) AS max_storage_mb, p.storage_bytes
+    `SELECT p.id, p.name, p.slug, p.status, ${expiredSql('p')} AS expired, p.settings, ${limitColumns()}, p.storage_bytes
      FROM projects p LEFT JOIN subscription_plans sp ON sp.id = p.plan_id WHERE p.id = $1`,
     [target.projectId],
     db,

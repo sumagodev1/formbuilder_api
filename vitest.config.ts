@@ -4,7 +4,8 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
-    env: { NODE_ENV: 'test' },
+    /* Subscriptions on, as most tests exercise plans; tests/subscriptions-off.test.ts switches them off. */
+    env: { NODE_ENV: 'test', SUBSCRIPTIONS_ENABLED: 'true' },
     include: ['tests/**/*.test.ts'],
     globalSetup: ['tests/helpers/global-setup.ts'],
     fileParallelism: false,

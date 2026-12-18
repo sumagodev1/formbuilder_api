@@ -6,7 +6,7 @@ import { availabilityOf, FORM_COLUMNS, formById, indexFields, mastersFor, versio
 import { Api } from '../http/api';
 import type { StaffContext } from '../http/auth';
 import { AppError, ERROR_CODES, describeDependencies } from '../http/errors';
-import { limitError, projectLimits, requireFeature } from '../subscriptions/plans';
+import { expiredSql, limitError, projectLimits, requireFeature } from '../subscriptions/plans';
 import { created, ok } from '../http/respond';
 import { isTimeZone, utcToZoned, zonedToUtc } from '../lib/dates';
 import { formSlug, suggestSlug } from '../lib/slug';
@@ -54,7 +54,7 @@ const parseSchema = (raw: unknown): FormSchema => {
 
 const projectStatus = async (db: Db) =>
   (await one<{ status: string; expired: boolean; slug: string }>(
-    `SELECT status, (expires_at IS NOT NULL AND expires_at <= now()) AS expired, slug FROM projects WHERE id = app_project()`,
+    `SELECT status, ${expiredSql('')} AS expired, slug FROM projects WHERE id = app_project()`,
     [],
     db,
   ))!;

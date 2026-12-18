@@ -3,7 +3,7 @@ import { one, rows, withSystem } from '../db/pool';
 import { logger } from '../lib/logger';
 import { PLATFORM_DEFAULTS } from '../modules/platform';
 import { sendMail, systemMail } from '../services/mailer';
-import { dayOf } from './plans';
+import { dayOf, subscriptionsOn } from './plans';
 
 /*
  * Expiry reminders (a background job): the administrators of an active project that has a plan get an e-mail at each of
@@ -26,6 +26,8 @@ interface Due {
 }
 
 export async function remindSubscriptions(now = new Date()): Promise<number> {
+  /* Subscriptions switched off: nothing expires, so nothing to announce. */
+  if (!subscriptionsOn()) return 0;
   const due = await withSystem((db) =>
     rows<Due>(
       `SELECT p.id, p.name, p.timezone, p.expires_at, sp.name AS plan_name, sp.reminder_days

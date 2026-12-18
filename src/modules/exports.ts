@@ -16,7 +16,7 @@ import { FILE_FORMAT_KEYS, FILE_FORMATS, tableFile, type FileFormat } from '../l
 import { levelRank } from '../rbac/permissions';
 import { audit, staffActor } from '../services/audit';
 import { storage } from '../services/storage';
-import { loadProjectPlan } from '../subscriptions/plans';
+import { loadProjectPlan, unexpiredSql } from '../subscriptions/plans';
 import { stageOf, type AppRecord } from './applications';
 import { utcToZoned } from '../lib/dates';
 
@@ -213,7 +213,7 @@ export function runExports(): Promise<void> {
             const { access, adminLimited } = await loadMemberAccess(db, m.id, plan);
             if (!access.can('applications.export') || !access.can('applications.view')) throw new Error('The export permission was revoked');
             const project = (await one<{ code: string; name: string; slug: string; timezone: string; settings: Record<string, unknown>; active: boolean }>(
-              `SELECT code, name, slug, timezone, settings, (status = 'ACTIVE' AND (expires_at IS NULL OR expires_at > now())) AS active FROM projects WHERE id = $1`,
+              `SELECT code, name, slug, timezone, settings, (status = 'ACTIVE' AND ${unexpiredSql('')}) AS active FROM projects WHERE id = $1`,
               [job.project_id],
               db,
             ))!;

@@ -6,6 +6,7 @@ import { AppError } from '../http/errors';
 import { created, ok } from '../http/respond';
 import { idParams, optionalText, text, uuid } from '../lib/text';
 import { audit, platformActor, sameValue } from '../services/audit';
+import { expiredSql } from '../subscriptions/plans';
 
 /*
  * Subscription plans, kept by Super Admins: what each plan gives (limits, modules), what it costs, how long it lasts and
@@ -149,7 +150,7 @@ api.get(
 api.get('/platform/plans/:id', { auth: 'platform', summary: 'A plan and the projects that have it', params: idParams }, async ({ db, params }) => {
   const plan = await planById(db, params.id);
   const projects = await rows(
-    `SELECT id, code, name, status, expires_at, (expires_at IS NOT NULL AND expires_at <= now()) AS expired FROM projects WHERE plan_id = $1 ORDER BY name`,
+    `SELECT id, code, name, status, expires_at, ${expiredSql('')} AS expired FROM projects WHERE plan_id = $1 ORDER BY name`,
     [params.id],
     db,
   );

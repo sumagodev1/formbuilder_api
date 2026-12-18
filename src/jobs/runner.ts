@@ -6,6 +6,7 @@ import { runExports } from '../modules/exports';
 import { deliverDue, formLink, notify } from '../notifications/service';
 import { linkPending } from '../people/identity';
 import { storage } from '../services/storage';
+import { unexpiredSql } from '../subscriptions/plans';
 import { remindSubscriptions } from '../subscriptions/reminders';
 
 /*
@@ -42,16 +43,17 @@ const vars = (f: FormInfo, x: { name?: string | null; email?: string | null; pro
   'application.progress': x.progress !== undefined ? String(x.progress) : '',
 });
 
-const OPEN_FORMS = `SELECT f.id, f.project_id, f.name, f.slug, f.timezone, f.opens_at, f.closes_at, p.name AS project_name, p.slug AS project_slug
+/* The published forms of active projects (a function: whether projects expire is a setting). */
+const openForms = () => `SELECT f.id, f.project_id, f.name, f.slug, f.timezone, f.opens_at, f.closes_at, p.name AS project_name, p.slug AS project_slug
   FROM forms f JOIN projects p ON p.id = f.project_id
-  WHERE f.state = 'PUBLISHED' AND p.status = 'ACTIVE' AND (p.expires_at IS NULL OR p.expires_at > now())`;
+  WHERE f.state = 'PUBLISHED' AND p.status = 'ACTIVE' AND ${unexpiredSql('p')}`;
 
 export async function remindDrafts(): Promise<number> {
   const due = await withSystem((db) =>
     rows<{ id: string; form_id: string; email: string; name: string | null; progress_percent: number; last_activity_at: Date }>(
       `SELECT a.id, a.form_id, c.email, c.name, a.progress_percent, a.last_activity_at FROM applications a
        JOIN candidates c ON c.id = a.candidate_id AND c.email IS NOT NULL AND NOT c.reminders_opt_out AND c.status = 'ACTIVE'
-       JOIN (${OPEN_FORMS}) f ON f.id = a.form_id
+       JOIN (${openForms()}) f ON f.id = a.form_id
        WHERE a.status = 'DRAFT' AND a.deleted_at IS NULL AND a.reminder_sent_at IS NULL
          AND a.last_activity_at < now() - interval '48 hours' AND (f.closes_at IS NULL OR f.closes_at > now())
        LIMIT 200`,
@@ -61,7 +63,7 @@ export async function remindDrafts(): Promise<number> {
   );
   let n = 0;
   for (const a of due) {
-    const forms = await withSystem((db) => rows<FormInfo>(`${OPEN_FORMS} AND f.id = $1`, [a.form_id], db));
+    const forms = await withSystem((db) => rows<FormInfo>(`${openForms()} AND f.id = $1`, [a.form_id], db));
     const f = forms[0];
     if (!f) continue;
     await withTenant(f.project_id, async (db) => {
@@ -74,7 +76,7 @@ export async function remindDrafts(): Promise<number> {
 
 export async function formOpenings(): Promise<number> {
   const forms = await withSystem((db) =>
-    rows<FormInfo>(`${OPEN_FORMS} AND f.opens_at IS NOT NULL AND f.opens_at <= now() AND f.opens_at > now() - interval '7 days' AND f.open_notified_at IS NULL`, [], db),
+    rows<FormInfo>(`${openForms()} AND f.opens_at IS NOT NULL AND f.opens_at <= now() AND f.opens_at > now() - interval '7 days' AND f.open_notified_at IS NULL`, [], db),
   );
   let n = 0;
   for (const f of forms)
@@ -87,7 +89,7 @@ export async function formOpenings(): Promise<number> {
 
 export async function formClosings(): Promise<number> {
   const forms = await withSystem((db) =>
-    rows<FormInfo>(`${OPEN_FORMS} AND f.closes_at IS NOT NULL AND f.closes_at > now() AND f.closes_at <= now() + interval '24 hours' AND f.close_notified_at IS NULL`, [], db),
+    rows<FormInfo>(`${openForms()} AND f.closes_at IS NOT NULL AND f.closes_at > now() AND f.closes_at <= now() + interval '24 hours' AND f.close_notified_at IS NULL`, [], db),
   );
   let n = 0;
   for (const f of forms)
