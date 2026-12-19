@@ -73,7 +73,11 @@ function present(f: FormRow, project: { status: string; expired: boolean; slug: 
   };
 }
 
-api.get('/manage/forms', { auth: 'staff', permission: 'forms.view', summary: 'Forms of the project' }, async ({ db }) => {
+/*
+ * With forms.view: every form, as the builder lists them. With applications.view alone: what choosing a form takes (its
+ * name and state), of the forms whose applications the member may see.
+ */
+api.get('/manage/forms', { auth: 'staff', anyPermission: ['forms.view', 'applications.view'], summary: 'Forms of the project (with applications.view alone: the names of the forms whose applications the member may see)' }, async ({ db, staff }) => {
   const project = await projectStatus(db);
   const list = await rows<FormRow & { drafts: number; versions: number; has_draft: boolean; is_default: boolean; published_no: number | null }>(
     `SELECT ${FORM_COLUMNS.split(',').map((c) => `f.${c.trim()}`).join(', ')},
@@ -86,6 +90,12 @@ api.get('/manage/forms', { auth: 'staff', permission: 'forms.view', summary: 'Fo
     [],
     db,
   );
+  if (!staff.access.can('forms.view'))
+    return ok(
+      list
+        .filter((f) => staff.access.formAllowed(f.id))
+        .map((f) => ({ id: f.id, name: f.name, slug: f.slug, state: f.state, lifecycle: availabilityOf(f, project).lifecycle, published_no: f.published_no, is_default: f.is_default })),
+    );
   const isRoot = (f: { is_default: boolean }) => f.is_default;
   return ok(list.map((f) => present(f, project, { public_url: isRoot(f) ? formLink(project.slug, null) : formLink(project.slug, f.slug), form_url: formLink(project.slug, f.slug) })));
 });

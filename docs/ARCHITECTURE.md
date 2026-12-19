@@ -109,6 +109,8 @@ grant the Project Administrator role or permissions they lack. Nobody can change
   forms. A form outside every role's scope answers 404 for its applications, dashboard, reports, progress and exports.
   Across roles the union applies: the member sees a form if any role covers it, and is limited to assigned records for
   that form only if every covering role is `ASSIGNED`.
+- **Choosing a form** takes `applications.view` alone: `GET /manage/forms` then names the forms in the member's scope (id,
+  name, slug, state). With `forms.view` it lists every form in full, as the builder shows them.
 - **Export rights per field** (`roles.export_exclude`, form → keys): a field a member may view can still be left out of
   their exports. Exports use the export level (`none` / `masked` / `view`), never more than the view level, and only with
   `applications.export`.

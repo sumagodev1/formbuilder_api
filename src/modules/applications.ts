@@ -473,6 +473,17 @@ api.get('/manage/applications/:id', { auth: 'staff', permission: 'applications.v
     [a.id],
     db,
   );
+  /* The members assignments name: entries hold membership ids (a list; one per entry in those written before). */
+  const idsOf = (v: unknown): string[] => [v].flat().filter((x): x is string => typeof x === 'string');
+  const assigned = history.flatMap((h) => h.changes.filter((c) => c.key === '@assignee').flatMap((c) => [...idsOf(c.from), ...idsOf(c.to)]));
+  const members = new Map(
+    assigned.length
+      ? (
+          await rows<{ id: string; name: string }>(`SELECT m.id, u.name FROM project_memberships m JOIN users u ON u.id = m.user_id WHERE m.id = ANY($1::uuid[])`, [[...new Set(assigned)]], db)
+        ).map((m) => [m.id, m.name])
+      : [],
+  );
+  const namesOf = (v: unknown) => idsOf(v).map((m) => members.get(m) ?? 'Former member').sort().join(', ') || null;
   const settings = staff.project.settings as { statuses?: string[] };
   /* For corrections: the application's own version and the master items it uses (editors only). */
   const editing = staff.access.can('applications.edit') && !a.deleted_at ? { schema: v.schema, masters: await mastersFor(db, v.schema) } : null;
@@ -500,6 +511,9 @@ api.get('/manage/applications/:id', { auth: 'staff', permission: 'applications.v
     history: history.map((h) => ({
       ...h,
       changes: h.changes.map((c) => {
+        /* Not answers: the review status and the assignment, which whoever sees the application sees. */
+        if (c.key === '@review') return { key: c.key, label: 'Review status', from: String(c.from ?? 'New'), to: String(c.to ?? 'New') };
+        if (c.key === '@assignee') return { key: c.key, label: 'Assigned to', from: namesOf(c.from), to: namesOf(c.to) };
         const level = levelOf(c.key);
         const f = catalog.find((x) => x.key === c.key);
         const show = (v: unknown) => (level === 'none' ? null : level === 'masked' ? maskValue(v) : f ? displayValue(f, v as AnswerValue, labels, a.version_id) : String(v ?? ''));
@@ -631,12 +645,14 @@ api.put(
       const found = await rows<{ id: string }>(`SELECT id FROM project_memberships WHERE id = ANY($1::uuid[]) AND status = 'ACTIVE'`, [ids], db);
       if (found.length !== ids.length) throw AppError.validation([{ field: 'body.membershipIds', message: 'Unknown or inactive member' }]);
     }
+    const before = (await rows<{ membership_id: string }>(`SELECT membership_id FROM application_assignments WHERE application_id = $1`, [a.id], db)).map((x) => x.membership_id);
+    if (before.length === ids.length && before.every((m) => ids.includes(m))) return ok(null, 'Unchanged');
     await db.query(`DELETE FROM application_assignments WHERE application_id = $1`, [a.id]);
     for (const m of ids)
       await db.query(`INSERT INTO application_assignments (project_id, application_id, membership_id, assigned_by) VALUES ($1, $2, $3, $4)`, [staff.project.id, a.id, m, staff.id]);
     await db.query(
       `INSERT INTO application_history (project_id, application_id, kind, changes, actor_kind, actor_id, actor_label) VALUES ($1, $2, 'ASSIGNED', $3, 'STAFF', $4, $5)`,
-      [staff.project.id, a.id, JSON.stringify(ids.map((m) => ({ key: '@assignee', to: m }))), staff.id, `${staff.name} <${staff.email}>`],
+      [staff.project.id, a.id, JSON.stringify([{ key: '@assignee', from: before, to: ids }]), staff.id, `${staff.name} <${staff.email}>`],
     );
     await audit(db, req, { projectId: staff.project.id, action: 'application.assigned', resource: 'application', resourceId: a.id, actor: staffActor(staff), details: { membershipIds: ids } });
     return ok(null, 'Assignment saved');
