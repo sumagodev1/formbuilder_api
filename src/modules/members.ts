@@ -226,7 +226,7 @@ async function securityTarget(db: Db, staff: StaffContext, membershipId: string)
 
 api.post(
   '/manage/members/:id/reset-password',
-  { auth: 'staff', permission: 'users.reset_password', summary: 'E-mail a member a password reset link', params: idParams },
+  { auth: 'staff', permission: 'users.reset_password', summary: "E-mail a member a password reset link (their sessions in this project end)", params: idParams },
   async ({ db, staff, params, req }) => {
     const m = await securityTarget(db, staff, params.id);
     if (m.user_status === 'INVITED') throw AppError.conflict('This member has not accepted the invitation yet: send the invitation again instead.');
@@ -234,7 +234,9 @@ api.post(
     const token = await issueUserToken(db, m.user_id, 'RESET');
     const url = resetUrl(token);
     db.afterCommit(() => sendMail(systemMail.passwordReset(m.email, m.name, url)));
-    await audit(db, req, { projectId: staff.project.id, action: 'member.password_reset_sent', resource: 'membership', resourceId: m.id, actor: staffActor(staff), details: { userId: m.user_id } });
+    /* As the dialog says: their open sessions end now (in this project, as the project's other security actions). */
+    const sessions = await endProjectSessions(db, m.user_id, staff.project.id, SESSION_END.PASSWORD_RESET);
+    await audit(db, req, { projectId: staff.project.id, action: 'member.password_reset_sent', resource: 'membership', resourceId: m.id, actor: staffActor(staff), details: { userId: m.user_id, sessions } });
     return ok({ link: !config.smtp.host ? url : null }, 'Reset link sent');
   },
 );

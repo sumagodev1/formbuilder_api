@@ -385,7 +385,11 @@ describe('Security in the workspace (members)', () => {
     expect(await isAlive(plain.token)).toBe(false);
     expect((await call('post', `/manage/members/${plain.membershipId}/reset-two-factor`, lead.token).send({ password: 'wrong-one-1' })).status).toBe(422);
     expect((await call('post', `/manage/members/${plain.membershipId}/reset-two-factor`, lead.token).send({ password: PASSWORD })).status).toBe(200);
+    /* A reset link ends the member's open sessions in the project at once, as the dialog says. */
+    const plainAgain = await staffToken(plain.email, p.id);
+    expect(await isAlive(plainAgain)).toBe(true);
     expect((await call('post', `/manage/members/${plain.membershipId}/reset-password`, lead.token)).status).toBe(200);
+    expect(await isAlive(plainAgain)).toBe(false);
 
     /* A Project Administrator: only the Super Admin. Oneself: on the profile page. */
     for (const [target, status] of [[admin, 403], [self, 409]] as const) {
