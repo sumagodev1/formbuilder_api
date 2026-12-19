@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { one, rows, type Db } from '../db/pool';
 import { checkAnswers, locatedFields, progressOf, type AnswerValue, type Answers } from '../engine';
 import { catalogOf, displayValue, labelsFor, SYSTEM_COLUMNS, visibleValue, type CatalogField, type Labels } from '../applications/catalog';
-import { configFor, dashboardConfigSchema, defaultConfig, filterProblems, unknownKeys, type DashboardConfig } from '../applications/dashboard-config';
+import { configFor, dashboardConfigSchema, filterProblems, unknownKeys, usableConfig, type DashboardConfig } from '../applications/dashboard-config';
 import { buildWhere, criteriaSchema, filtersParam, orderBy, STAGES, viewable, type Criteria } from '../applications/query';
 import { takenUniqueAnswers } from '../applications/unique';
 import { formById, labelSnapshot, mastersFor, todayFor, versionById } from '../forms/service';
@@ -364,7 +364,7 @@ api.get('/manage/dashboard-config', { auth: 'staff', permission: 'applications.v
   return ok({
     config: mine.config,
     source: mine.source,
-    projectConfig: project?.config ?? defaultConfig(catalog),
+    projectConfig: usableConfig(project?.config, catalog),
     fields: catalog.filter((f) => f.level !== 'none').map((f) => ({ key: f.key, label: f.label, type: f.type, level: f.level, current: f.current, listable: f.listable, searchable: f.searchable, exportLevel: f.exportLevel })),
     systemColumns: SYSTEM_COLUMNS,
   });

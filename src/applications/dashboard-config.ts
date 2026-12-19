@@ -47,24 +47,30 @@ export function defaultConfig(catalog: CatalogField[]): DashboardConfig {
   };
 }
 
-/* The configuration in force for a member: their own, else the project's, else the default. Unknown keys are dropped. */
+/*
+ * A saved configuration as it can be used now: without the fields the form does not have (no longer, or not published yet),
+ * so that the listing opens and the configuration can be saved again. What is stored is not changed.
+ */
+export function usableConfig(saved: DashboardConfig | undefined, catalog: CatalogField[]): DashboardConfig {
+  const parsed = dashboardConfigSchema.safeParse(saved);
+  if (!parsed.success) return defaultConfig(catalog);
+  const config = parsed.data;
+  const known = (k: string) => SYSTEM_KEYS.has(k) || catalog.some((f) => f.key === k);
+  return {
+    ...config,
+    columns: config.columns.filter((c) => known(c.key)),
+    sort: known(config.sort.key) ? config.sort : defaultConfig(catalog).sort,
+    searchFields: config.searchFields.filter(known),
+    filters: config.filters.filter((f, i) => known(f.key) && suits(f, catalog) && config.filters.findIndex((x) => x.key === f.key) === i),
+    charts: config.charts.filter((c) => known(c.key)),
+  };
+}
+
+/* The configuration in force for a member: their own, else the project's, else the default. */
 export async function configFor(db: Db, formId: string, userId: string, catalog: CatalogField[]): Promise<{ config: DashboardConfig; source: 'user' | 'project' | 'default' }> {
   const own = await one<{ config: DashboardConfig }>(`SELECT config FROM dashboard_configurations WHERE form_id = $1 AND user_id = $2`, [formId, userId], db);
   const project = own ? null : await one<{ config: DashboardConfig }>(`SELECT config FROM dashboard_configurations WHERE form_id = $1 AND user_id IS NULL`, [formId], db);
-  const raw = own?.config ?? project?.config ?? defaultConfig(catalog);
-  const parsed = dashboardConfigSchema.safeParse(raw);
-  const config = parsed.success ? parsed.data : defaultConfig(catalog);
-  const known = (k: string) => SYSTEM_KEYS.has(k) || catalog.some((f) => f.key === k);
-  return {
-    config: {
-      ...config,
-      columns: config.columns.filter((c) => known(c.key)),
-      searchFields: config.searchFields.filter(known),
-      filters: config.filters.filter((f, i) => known(f.key) && suits(f, catalog) && config.filters.findIndex((x) => x.key === f.key) === i),
-      charts: config.charts.filter((c) => known(c.key)),
-    },
-    source: own ? 'user' : project ? 'project' : 'default',
-  };
+  return { config: usableConfig(own?.config ?? project?.config, catalog), source: own ? 'user' : project ? 'project' : 'default' };
 }
 
 /* The type of a filter is one its field offers (a dropdown, a text box...). */

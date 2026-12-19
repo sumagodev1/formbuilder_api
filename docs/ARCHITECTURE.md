@@ -117,6 +117,8 @@ grant the Project Administrator role or permissions they lack. Nobody can change
 - Field flags set in the builder: `sensitive` (masked without `applications.view_sensitive`), `listable` (may be a
   dashboard column), `searchable` (may be a search field) and `exportable` (may be exported at all). A field is offered for
   search or export only when every version that contains it allows it.
+- Columns, filters, charts and exports offer the fields of the published versions. A field or label that only the draft has
+  shows once it is published (a form never published offers its draft's fields); flags set in the draft count at once.
 
 ## Forms
 
