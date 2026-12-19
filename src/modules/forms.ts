@@ -10,7 +10,7 @@ import { expiredSql, limitError, projectLimits, requireFeature } from '../subscr
 import { created, ok } from '../http/respond';
 import { isTimeZone, utcToZoned, zonedToUtc } from '../lib/dates';
 import { formSlug, suggestSlug } from '../lib/slug';
-import { idParams, optionalText, text, uuid } from '../lib/text';
+import { idParams, localTime, optionalText, text, uuid } from '../lib/text';
 import { formLink } from '../notifications/service';
 import { appearanceFields } from '../forms/appearance';
 import { audit, sameValue, staffActor } from '../services/audit';
@@ -208,7 +208,6 @@ api.get('/manage/forms/:id', { auth: 'staff', permission: 'forms.view', summary:
 
 /* ------------------------------------------------------------------------------------------------- settings & slug */
 
-const localTime = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, 'Use YYYY-MM-DDTHH:MM');
 const messages = z
   .object({
     comingSoon: optionalText('Coming soon message', 1000),
@@ -250,8 +249,8 @@ api.patch(
         description: optionalRichText('Description', 2000),
         authMode: z.enum(AUTH_MODES).optional(),
         timezone: z.string().refine(isTimeZone, 'Unknown time zone').optional(),
-        opensLocal: localTime.nullable().optional(),
-        closesLocal: localTime.nullable().optional(),
+        opensLocal: localTime().nullable().optional(),
+        closesLocal: localTime().nullable().optional(),
         targetCount: z.number().int().min(0).max(100_000_000).nullable().optional(),
         hardCap: z.number().int().min(1).max(100_000_000).nullable().optional(),
         graceMinutes: z.number().int().min(0).max(1440).optional(),
@@ -277,8 +276,15 @@ api.patch(
     const branding = body.branding ? stripNull({ ...f.branding, ...body.branding }) : f.branding;
     if (body.branding && JSON.stringify(sorted(branding)) !== JSON.stringify(sorted(f.branding))) requireFeature(staff.plan, 'branding');
     if (opens && closes && closes <= opens) throw AppError.validation([{ field: 'body.closesLocal', message: 'The closing time must be after the opening time' }]);
-    if (body.hardCap !== undefined && body.hardCap !== null && body.targetCount !== undefined && body.targetCount !== null && body.hardCap < body.targetCount)
-      throw AppError.validation([{ field: 'body.hardCap', message: 'The hard cap is below the target' }]);
+    /* As they will be saved: one sent alone is compared with the other as it is now. */
+    const targetCount = body.targetCount !== undefined ? body.targetCount : f.target_count;
+    const hardCap = body.hardCap !== undefined ? body.hardCap : f.hard_cap;
+    if ((body.hardCap !== undefined || body.targetCount !== undefined) && hardCap !== null && targetCount !== null && hardCap < targetCount)
+      throw AppError.validation([
+        body.hardCap !== undefined
+          ? { field: 'body.hardCap', message: 'The hard cap is below the target' }
+          : { field: 'body.targetCount', message: 'The target is above the hard cap' },
+      ]);
     /* The form's settings after the change; the page sends them all, the activity log names only those that changed. */
     const next: Record<string, unknown> = {
       name: body.name ?? f.name,
@@ -287,8 +293,8 @@ api.patch(
       timezone: tz,
       opensLocal: opens,
       closesLocal: closes,
-      targetCount: body.targetCount !== undefined ? body.targetCount : f.target_count,
-      hardCap: body.hardCap !== undefined ? body.hardCap : f.hard_cap,
+      targetCount,
+      hardCap,
       graceMinutes: body.graceMinutes ?? f.grace_minutes,
       allowDraftViewAfterClose: body.allowDraftViewAfterClose ?? f.allow_draft_view_after_close,
       allowEditAfterSubmit: body.allowEditAfterSubmit ?? f.allow_edit_after_submit,
@@ -525,15 +531,16 @@ api.post(
 
 /* --------------------------------------------------------------------------------------------- lifecycle & others */
 
+/* `done`: the action in "cannot be …". */
 const ACTIONS = {
-  publish: { from: ['DRAFT', 'PAUSED', 'CLOSED'], to: 'PUBLISHED' },
-  unpublish: { from: ['PUBLISHED', 'PAUSED', 'CLOSED'], to: 'DRAFT' },
-  pause: { from: ['PUBLISHED'], to: 'PAUSED' },
-  resume: { from: ['PAUSED'], to: 'PUBLISHED' },
-  close: { from: ['PUBLISHED', 'PAUSED'], to: 'CLOSED' },
-  reopen: { from: ['CLOSED'], to: 'PUBLISHED' },
-  archive: { from: ['DRAFT', 'PUBLISHED', 'PAUSED', 'CLOSED'], to: 'ARCHIVED' },
-  unarchive: { from: ['ARCHIVED'], to: 'CLOSED' },
+  publish: { from: ['DRAFT', 'PAUSED', 'CLOSED'], to: 'PUBLISHED', done: 'published' },
+  unpublish: { from: ['PUBLISHED', 'PAUSED', 'CLOSED'], to: 'DRAFT', done: 'unpublished' },
+  pause: { from: ['PUBLISHED'], to: 'PAUSED', done: 'paused' },
+  resume: { from: ['PAUSED'], to: 'PUBLISHED', done: 'resumed' },
+  close: { from: ['PUBLISHED', 'PAUSED'], to: 'CLOSED', done: 'closed' },
+  reopen: { from: ['CLOSED'], to: 'PUBLISHED', done: 'reopened' },
+  archive: { from: ['DRAFT', 'PUBLISHED', 'PAUSED', 'CLOSED'], to: 'ARCHIVED', done: 'archived' },
+  unarchive: { from: ['ARCHIVED'], to: 'CLOSED', done: 'unarchived' },
 } as const;
 
 api.post(
@@ -548,7 +555,7 @@ api.post(
   async ({ db, staff, params, body, req }) => {
     const f = await formById(db, params.id, true);
     const a = ACTIONS[body.action];
-    if (!(a.from as readonly string[]).includes(f.state)) throw AppError.conflict(`A ${f.state.toLowerCase()} form cannot be ${body.action === 'reopen' ? 'reopened' : `${body.action}d`}.`);
+    if (!(a.from as readonly string[]).includes(f.state)) throw AppError.conflict(`${f.state === 'ARCHIVED' ? 'An' : 'A'} ${f.state.toLowerCase()} form cannot be ${a.done}.`);
     if (a.to === 'PUBLISHED' && !f.published_version_id) throw AppError.conflict('Publish a version of the form first.');
     if (body.action === 'reopen' && f.closes_at && f.closes_at <= new Date()) throw AppError.conflict('The closing time has passed: change the schedule to reopen the form.');
     await db.query(`UPDATE forms SET state = $2, updated_by = $3 WHERE id = $1`, [f.id, a.to, staff.id]);

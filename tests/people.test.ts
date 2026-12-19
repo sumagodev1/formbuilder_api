@@ -146,6 +146,7 @@ describe('People: one record per applicant across projects', () => {
       { conditions: [cond('f_age', 'contains', 'x')] },
       { conditions: [cond('f_age', 'gt', 'many')] },
       { conditions: [cond('f_dob', 'on', '2001-02-30')] },
+      { conditions: [cond('f_dob', 'on', '2001-13-01')] },
       { conditions: [cond('nope', 'empty')] },
       { conditions: [cond('city', 'equals')] },
       { sortBy: 'nope' },

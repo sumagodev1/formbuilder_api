@@ -1,5 +1,6 @@
 import supertest from 'supertest';
 import { describe, expect, it } from 'vitest';
+import { SYSTEM_COLUMNS } from '../src/applications/catalog';
 import { pool } from '../src/db/pool';
 import { cleanUp, formClosings, remindDrafts } from '../src/jobs/runner';
 import { deliverDue } from '../src/notifications/service';
@@ -187,6 +188,23 @@ describe('dynamic listing, dashboard and export', () => {
     /* Another member cannot read my export. */
     const other = await call('post', '/manage/auth/login').send({ email: p.adminEmail, password: 'Secret12345' });
     void other;
+  });
+
+  it('refuses an export with a column that does not exist, and starts none', async () => {
+    const count = async () => (await call('get', '/manage/exports', p.token)).body.data.length as number;
+    const before = await count();
+    for (const unknown of ['@secret', '@', '@Number', 'nope']) {
+      const r = await call('post', '/manage/exports', p.token).send({ formId, format: 'CSV', columns: ['@number', unknown] });
+      expect(r.status, unknown).toBe(403);
+      expect(r.body.message).toBe(`You cannot export: ${unknown}`);
+    }
+    expect(await count()).toBe(before);
+    /* Every column the listing offers can be exported. */
+    const all = SYSTEM_COLUMNS.map((c) => c.key);
+    const job = await call('post', '/manage/exports', p.token).send({ formId, format: 'CSV', columns: all });
+    expect(job.status).toBe(201);
+    const header = (await supertest(app).get((await wait(p.token, job.body.data.id)).url)).text.replace(/^\uFEFF/, '').split(/\r?\n/)[0]!;
+    expect(header.split(',').map((h) => h.replace(/^"|"$/g, ''))).toEqual(SYSTEM_COLUMNS.map((c) => c.label));
   });
 
   it('trash, restore and permanent deletion keep numbers and audit', async () => {

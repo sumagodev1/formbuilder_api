@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { config } from '../config';
 import { one, rows, withSystem, withTenant, type Db } from '../db/pool';
-import { catalogOf, displayValue, labelsFor, SYSTEM_COLUMNS, visibleValue } from '../applications/catalog';
+import { catalogOf, displayValue, labelsFor, SYSTEM_COLUMNS, SYSTEM_KEYS, visibleValue } from '../applications/catalog';
 import { configFor } from '../applications/dashboard-config';
 import { buildWhere, criteriaSchema, type Criteria } from '../applications/query';
 import { formById } from '../forms/service';
@@ -43,7 +43,7 @@ api.post('/manage/exports', { auth: 'staff', permission: ['applications.view', '
   const form = await formById(db, body.formId);
   if (!staff.access.formAllowed(form.id)) throw AppError.notFound('Form not found');
   const catalog = await catalogOf(db, form.id, staff.access);
-  const bad = body.columns.filter((k) => !k.startsWith('@') && !catalog.some((f) => f.key === k && f.exportLevel !== 'none'));
+  const bad = body.columns.filter((k) => !SYSTEM_KEYS.has(k) && !catalog.some((f) => f.key === k && f.exportLevel !== 'none'));
   if (bad.length) throw AppError.forbidden(`You cannot export: ${bad.join(', ')}`);
   const job = await one<{ id: string }>(
     `INSERT INTO export_jobs (project_id, form_id, requested_by, format, params, expires_at) VALUES ($1, $2, $3, $4, $5, now() + make_interval(hours => $6)) RETURNING id`,

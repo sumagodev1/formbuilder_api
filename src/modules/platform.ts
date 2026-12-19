@@ -13,7 +13,7 @@ import { listQuery, offset, pageMeta, contains } from '../lib/paging';
 import { hashPassword, passwordMatches, passwordSchema } from '../lib/passwords';
 import { optionalRichText } from '../lib/rich-html';
 import { projectSlug, suggestSlug } from '../lib/slug';
-import { color, email, idParams, optionalPhone, optionalText, personName, text, uuid } from '../lib/text';
+import { color, email, idParams, localTime, optionalPhone, optionalText, personName, text, uuid } from '../lib/text';
 import { signToken } from '../lib/tokens';
 import { audit, platformActor, sameValue } from '../services/audit';
 import { sendMail, systemMail } from '../services/mailer';
@@ -30,10 +30,9 @@ const api = platformApi;
 const timezone = z.string().refine(isTimeZone, 'Unknown time zone');
 const limit = z.number().int().positive().max(100_000_000).nullable().optional();
 /* The expiry as wall-clock time in the project's time zone (as form schedules are given), or as an ISO moment. */
-const localTime = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, 'Use YYYY-MM-DDTHH:MM');
 const expiryFields = {
   expiresAt: z.string().datetime({ offset: true }).nullable().optional(),
-  expiresLocal: localTime.nullable().optional(),
+  expiresLocal: localTime().nullable().optional(),
 };
 const FUTURE_EXPIRY = 'Choose a future expiry date and time';
 

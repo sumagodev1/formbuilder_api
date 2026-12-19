@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isPhoneNumber } from '../engine/validate';
+import { isPhoneNumber, isRealDate } from '../engine/validate';
 
 /*
  * Control characters other than tab and line breaks: PostgreSQL refuses NUL outright, which would otherwise be a 500 instead
@@ -81,6 +81,18 @@ export const uuid = (label = 'Id') =>
     .transform((v) => v.toLowerCase());
 
 export const idParams = z.object({ id: uuid() });
+
+/*
+ * Wall-clock time YYYY-MM-DDTHH:MM (the value of a datetime-local input) on a day that exists: 31 February would otherwise
+ * be saved as 3 March.
+ */
+const LOCAL_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+const isRealTime = (v: string) => isRealDate(v.slice(0, 10)) && Number(v.slice(11, 13)) < 24 && Number(v.slice(14)) < 60;
+export const localTime = () =>
+  z
+    .string()
+    .regex(LOCAL_TIME_RE, 'Use YYYY-MM-DDTHH:MM')
+    .refine((v) => !LOCAL_TIME_RE.test(v) || isRealTime(v), 'Enter a date and time that exist');
 
 /* #rrggbb */
 export const color = (label: string) =>

@@ -47,6 +47,22 @@ describe('Project expiry', () => {
     expect(Math.abs(new Date(detail.body.data.expires_at).getTime() - (Date.now() + 120 * 60_000))).toBeLessThan(120_000);
   });
 
+  it('must be a day and time that exist', async () => {
+    const root = await superAdmin();
+    const p = await createProject(root);
+    for (const expiresLocal of ['2099-02-31T10:00', '2099-13-01T10:00', '2099-01-10T24:30']) {
+      const added = await call('post', '/platform/projects', root).send(newProject({ expiresLocal }));
+      expect(added.status, expiresLocal).toBe(422);
+      expect(errorsOf(added.body), expiresLocal).toEqual({ 'body.expiresLocal': ['Enter a date and time that exist'] });
+      const edited = await call('patch', `/platform/projects/${p.id}`, root).send({ expiresLocal });
+      expect(edited.status, expiresLocal).toBe(422);
+      expect(errorsOf(edited.body), expiresLocal).toEqual({ 'body.expiresLocal': ['Enter a date and time that exist'] });
+    }
+    for (const expiresAt of ['2099-02-31T10:00:00Z', '2099-13-01T10:00:00Z'])
+      expect((await call('patch', `/platform/projects/${p.id}`, root).send({ expiresAt })).status, expiresAt).toBe(422);
+    expect((await call('get', `/platform/projects/${p.id}`, root)).body.data.expires_at).toBeNull();
+  });
+
   it('a changed expiry must be in the future (an earlier time today too); an unchanged past one does not block other edits', async () => {
     const root = await superAdmin();
     const p = await createProject(root);

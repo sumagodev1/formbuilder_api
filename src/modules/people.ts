@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { Where } from '../applications/query';
 import { one, rows, type Db } from '../db/pool';
 import type { FieldDef, FormSchema } from '../engine';
+import { isRealDate } from '../engine/validate';
 import { Api } from '../http/api';
 import { AppError } from '../http/errors';
 import { created, custom, ok } from '../http/respond';
@@ -93,8 +94,6 @@ const sorting = {
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const isDay = (v: string) => DAY.test(v) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
 const startsWith = (v: string) => `${v.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 /* Whether `v` is one item of the list text `t` ("A, B, C"), case ignored. */
 const inList = (t: string, v: string) => `position(', ' || lower(${v}) || ', ' IN ', ' || lower(${t}) || ', ') > 0`;
@@ -134,7 +133,7 @@ function conditionSql(fields: PeopleField[], c: Condition, path: string, p: (v: 
     const x = Number(v);
     return Number.isFinite(x) ? x : bad(`“${label}”: enter a number`);
   };
-  const day = (v: string) => (isDay(v) ? v : bad(`“${label}”: enter a date (YYYY-MM-DD)`));
+  const day = (v: string) => (isRealDate(v) ? v : bad(`“${label}”: enter a date (YYYY-MM-DD)`));
 
   if (c.field === '@project' && ['is', 'isNot', 'anyOf'].includes(c.op)) {
     need(1);

@@ -271,6 +271,24 @@ describe('lifecycle and schedule', () => {
     expect((await call('get', `/public/p/${p.slug}/${f.slug}`)).status).toBe(404);
   });
 
+  it('says in correct words why an action is refused', async () => {
+    const f = await publishedForm(p, schemaOf(BASIC_FIELDS), {}, { slug: 'wording' });
+    const act = async (action: string) => {
+      const r = await call('post', `/manage/forms/${f.id}/state`, p.token).send({ action });
+      return r.status === 409 ? (r.body.message as string) : r.status;
+    };
+    expect(await act('publish')).toBe('A published form cannot be published.');
+    expect(await act('resume')).toBe('A published form cannot be resumed.');
+    expect(await act('reopen')).toBe('A published form cannot be reopened.');
+    expect(await act('unarchive')).toBe('A published form cannot be unarchived.');
+    expect(await act('unpublish')).toBe(200);
+    expect(await act('unpublish')).toBe('A draft form cannot be unpublished.');
+    expect(await act('pause')).toBe('A draft form cannot be paused.');
+    expect(await act('close')).toBe('A draft form cannot be closed.');
+    expect(await act('archive')).toBe(200);
+    expect(await act('archive')).toBe('An archived form cannot be archived.');
+  });
+
   it('stores schedule times in UTC from the form time zone and refuses an end before the start', async () => {
     const c = await call('post', '/manage/forms', p.token).send({ name: 'Zones' });
     const s = await call('patch', `/manage/forms/${c.body.data.id}/settings`, p.token).send({ timezone: 'Asia/Kolkata', opensLocal: '2027-01-10T09:00', closesLocal: '2027-01-20T17:30' });
@@ -278,6 +296,61 @@ describe('lifecycle and schedule', () => {
     expect(s.body.data.closes_local).toBe('2027-01-20T17:30');
     const bad = await call('patch', `/manage/forms/${c.body.data.id}/settings`, p.token).send({ opensLocal: '2027-01-20T09:00', closesLocal: '2027-01-10T09:00' });
     expect(bad.status).toBe(422);
+  });
+
+  it('refuses a day or time that does not exist, and keeps the saved schedule', async () => {
+    const id = (await call('post', '/manage/forms', p.token).send({ name: 'Real dates' })).body.data.id;
+    const settings = (body: Record<string, unknown>) => call('patch', `/manage/forms/${id}/settings`, p.token).send(body);
+    expect((await settings({ opensLocal: '2027-01-10T09:00', closesLocal: '2028-02-29T17:30' })).status).toBe(200);
+    for (const [field, value] of [
+      ['opensLocal', '2027-02-31T10:00'],
+      ['opensLocal', '2027-13-01T10:00'],
+      ['opensLocal', '2027-01-10T25:00'],
+      ['closesLocal', '2027-02-29T10:00'],
+      ['closesLocal', '2027-04-31T10:00'],
+    ] as const) {
+      const r = await settings({ [field]: value });
+      expect(r.status, value).toBe(422);
+      expect(r.body.error.details, value).toEqual([{ field: `body.${field}`, message: 'Enter a date and time that exist' }]);
+    }
+    /* Something that is no date at all is told the format, once. */
+    expect((await settings({ opensLocal: 'tomorrow' })).body.error.details).toEqual([{ field: 'body.opensLocal', message: 'Use YYYY-MM-DDTHH:MM' }]);
+    const now = (await call('get', `/manage/forms/${id}`, p.token)).body.data;
+    expect([now.opens_local, now.closes_local]).toEqual(['2027-01-10T09:00', '2028-02-29T17:30']);
+  });
+
+  it('keeps the hard cap at or above the target, also when only one of them is sent', async () => {
+    const id = (await call('post', '/manage/forms', p.token).send({ name: 'Seats' })).body.data.id;
+    const settings = (body: Record<string, unknown>) => call('patch', `/manage/forms/${id}/settings`, p.token).send(body);
+    const saved = async () => {
+      const f = (await call('get', `/manage/forms/${id}`, p.token)).body.data;
+      return [f.target_count, f.hard_cap];
+    };
+    const both = await settings({ targetCount: 100, hardCap: 50 });
+    expect(both.status).toBe(422);
+    expect(both.body.error.details).toEqual([{ field: 'body.hardCap', message: 'The hard cap is below the target' }]);
+
+    expect((await settings({ targetCount: 100 })).status).toBe(200);
+    const cap = await settings({ hardCap: 50 });
+    expect(cap.status).toBe(422);
+    expect(cap.body.error.details).toEqual([{ field: 'body.hardCap', message: 'The hard cap is below the target' }]);
+    expect((await settings({ hardCap: 100 })).status).toBe(200);
+
+    const target = await settings({ targetCount: 101 });
+    expect(target.status).toBe(422);
+    expect(target.body.error.details).toEqual([{ field: 'body.targetCount', message: 'The target is above the hard cap' }]);
+    expect(await saved()).toEqual([100, 100]);
+
+    /* Both moved together, or one of them removed. */
+    expect((await settings({ targetCount: 20, hardCap: 30 })).status).toBe(200);
+    expect((await settings({ targetCount: null })).status).toBe(200);
+    expect((await settings({ hardCap: 5 })).status).toBe(200);
+    expect((await settings({ targetCount: 10, hardCap: null })).status).toBe(200);
+    expect(await saved()).toEqual([10, null]);
+
+    /* A form saved with such values before this check can still be edited in its other settings. */
+    await pool.query(`UPDATE forms SET target_count = 10, hard_cap = 5 WHERE id = $1`, [id]);
+    expect((await settings({ name: 'Seats 2027' })).status).toBe(200);
   });
 
   it('a target never closes the form; a hard cap does, atomically under concurrent submissions', async () => {
