@@ -5,8 +5,9 @@ import { Api } from '../http/api';
 import { AppError, describeDependencies, type Dependency } from '../http/errors';
 import { created, ok } from '../http/respond';
 import { contains, listQuery, offset, pageMeta } from '../lib/paging';
-import { idParams, optionalText, text, uuid } from '../lib/text';
+import { idParams, text, uuid } from '../lib/text';
 import { audit, staffActor } from '../services/audit';
+import { optionalRichText } from '../lib/rich-html';
 
 /*
  * Master data of a project: lists (technologies, qualifications, colleges, locations, documents, categories …) and their
@@ -123,7 +124,7 @@ api.get('/manage/masters', { auth: 'staff', permission: 'masters.view', summary:
   ),
 );
 
-const listBody = z.object({ name: text('Name', 120), description: optionalText('Description', 500), parentListId: uuid('Parent list').nullable().optional() }).strict();
+const listBody = z.object({ name: text('Name', 120), description: optionalRichText('Description', 500), parentListId: uuid('Parent list').nullable().optional() }).strict();
 
 api.post('/manage/masters', { auth: 'staff', permission: 'masters.create', summary: 'Create a master list', status: 201, body: listBody }, async ({ db, staff, body, req }) => {
   if (body.parentListId && !(await one(`SELECT 1 FROM master_lists WHERE id = $1`, [body.parentListId], db)))
@@ -144,7 +145,7 @@ api.patch(
     permission: 'masters.edit',
     summary: 'Rename, describe, activate or deactivate a list',
     params: idParams,
-    body: z.object({ name: text('Name', 120).optional(), description: optionalText('Description', 500), isActive: z.boolean().optional() }).strict(),
+    body: z.object({ name: text('Name', 120).optional(), description: optionalRichText('Description', 500), isActive: z.boolean().optional() }).strict(),
   },
   async ({ db, staff, params, body, req }) => {
     const r = await db.query(

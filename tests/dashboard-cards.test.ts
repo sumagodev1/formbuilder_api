@@ -42,6 +42,18 @@ describe('dashboard cards open the records they count', () => {
     expect((await call('get', '/platform/projects?scope=everything', root)).status).toBe(422);
   });
 
+  it('platform: forms not yet published count as draft forms, apart from the published ones', async () => {
+    const root = await superAdmin();
+    const p = await createProject(root);
+    const before = (await call('get', '/platform/dashboard', root)).body.data.totals;
+    const draft = await call('post', '/manage/forms', p.token).send({ name: unique('Draft '), authMode: 'ANONYMOUS' });
+    expect(draft.status).toBe(201);
+    await publishedForm(p, schemaOf(BASIC_FIELDS));
+    const after = (await call('get', '/platform/dashboard', root)).body.data.totals;
+    expect(after.draft_forms).toBe(before.draft_forms + 1);
+    expect(after.published_forms).toBe(before.published_forms + 1);
+  });
+
   it('workspace: "inactive for 48 hours" lists the drafts it counted, to the moment', async () => {
     const root = await superAdmin();
     const p = await createProject(root);

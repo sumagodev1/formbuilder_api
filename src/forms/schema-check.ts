@@ -21,6 +21,7 @@ import {
   type FieldDef,
   type FormSchema,
 } from '../engine';
+import { richDescription } from '../lib/rich-html';
 
 /*
  * The builder's checks of a schema. Structure (zod, strict: unknown properties are refused) on every save; meaning
@@ -161,7 +162,7 @@ export const formSchemaSchema = z
           .object({
             id,
             title: label(200),
-            description: label(2000).optional(),
+            description: richDescription(2000).optional(),
             visibleWhen: conditionSchema.optional(),
             sections: z
               .array(
@@ -169,7 +170,7 @@ export const formSchemaSchema = z
                   .object({
                     id,
                     title: label(200).optional(),
-                    description: label(2000).optional(),
+                    description: richDescription(2000).optional(),
                     visibleWhen: conditionSchema.optional(),
                     fields: z.array(fieldSchema).max(LIMITS.fields),
                   })

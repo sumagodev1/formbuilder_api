@@ -11,6 +11,7 @@ import { changeProjectSlug, createProject, deleteProject, projectStats } from '.
 import { isTimeZone, utcToZoned, zonedToUtc } from '../lib/dates';
 import { listQuery, offset, pageMeta, contains } from '../lib/paging';
 import { hashPassword, passwordMatches, passwordSchema } from '../lib/passwords';
+import { optionalRichText } from '../lib/rich-html';
 import { projectSlug, suggestSlug } from '../lib/slug';
 import { color, email, idParams, optionalPhone, optionalText, personName, text, uuid } from '../lib/text';
 import { signToken } from '../lib/tokens';
@@ -177,6 +178,7 @@ api.get('/platform/dashboard', { auth: 'platform', summary: 'Platform totals' },
             (SELECT count(*) FROM projects p WHERE ${PROJECT_SCOPES.active}) AS active_projects,
             (SELECT count(*) FROM projects p WHERE ${PROJECT_SCOPES.inactive}) AS inactive_projects,
             (SELECT count(*) FROM forms WHERE state = 'PUBLISHED') AS published_forms,
+            (SELECT count(*) FROM forms WHERE state = 'DRAFT') AS draft_forms,
             (SELECT count(*) FROM applications WHERE status = 'SUBMITTED' AND deleted_at IS NULL) AS submissions,
             (SELECT count(*) FROM applications WHERE status = 'DRAFT' AND deleted_at IS NULL) AS drafts,
             (SELECT count(*) FROM users WHERE status = 'ACTIVE') AS staff_users,
@@ -207,7 +209,7 @@ const projectBody = z
     /* Ignored: the code is generated (PRJ-0001, …). Still accepted, so a console that sends one keeps working. */
     code: z.string().max(100).optional(),
     slug: projectSlug.optional(),
-    description: optionalText('Description', 2000),
+    description: optionalRichText('Description', 2000),
     status: z.enum(['ACTIVE', 'INACTIVE']).default('ACTIVE'),
     timezone: timezone.default(env.APP_TIMEZONE),
     maxSubmissions: limit,
@@ -367,7 +369,7 @@ api.patch(
     body: z
       .object({
         name: text('Project name', 150).optional(),
-        description: optionalText('Description', 2000),
+        description: optionalRichText('Description', 2000),
         status: z.enum(['ACTIVE', 'INACTIVE', 'ARCHIVED']).optional(),
         timezone: timezone.optional(),
         slug: projectSlug.optional(),
@@ -585,6 +587,10 @@ export const PLATFORM_DEFAULTS = {
   primaryColor: '#4f46e5',
   accentColor: '#0284c7',
   sidebarColor: '#1e1b4b',
+  /* The Super Admin console's sidebar: white (LIGHT) or in the sidebar colour (COLOURED). */
+  consoleTheme: 'LIGHT' as 'LIGHT' | 'COLOURED',
+  /* The project workspace's sidebar, the same choice. */
+  workspaceTheme: 'LIGHT' as 'LIGHT' | 'COLOURED',
   supportEmail: null as string | null,
   supportPhone: null as string | null,
   landingHeadline: null as string | null,
@@ -598,6 +604,8 @@ const platformSettings = z
     primaryColor: color('Main colour').optional(),
     accentColor: color('Accent colour').optional(),
     sidebarColor: color('Sidebar colour').optional(),
+    consoleTheme: z.enum(['LIGHT', 'COLOURED']).optional(),
+    workspaceTheme: z.enum(['LIGHT', 'COLOURED']).optional(),
     supportEmail: email.nullable().optional(),
     supportPhone: optionalPhone('Support phone', 'Enter a valid support phone number'),
     landingHeadline: optionalText('Landing page headline', 160),

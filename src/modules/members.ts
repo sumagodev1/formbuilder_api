@@ -9,12 +9,13 @@ import { activeAdminCount, addMember, checkUserLimit, issueUserToken, membersOf,
 import { clearMfa, endProjectSessions, isProjectAdmin, SESSION_END } from '../identity/security';
 import { listQuery, offset, pageMeta, contains } from '../lib/paging';
 import { passwordMatches, passwordSchema } from '../lib/passwords';
-import { email, idParams, optionalText, text, uuid } from '../lib/text';
+import { email, idParams, text, uuid } from '../lib/text';
 import { deviceOf } from '../lib/user-agent';
 import { withSystem } from '../db/pool';
 import { FIELD_LEVELS, isPermission, PERMISSIONS } from '../rbac/permissions';
 import { audit, staffActor } from '../services/audit';
 import { sendMail, systemMail } from '../services/mailer';
+import { optionalRichText } from '../lib/rich-html';
 
 /*
  * Members and roles of the active project. A project's administrators manage only their own project's memberships and
@@ -338,7 +339,7 @@ const fieldAccess = z.record(z.string().uuid(), z.record(z.string().regex(/^[a-z
 const roleBody = z
   .object({
     name: text('Role name', 80),
-    description: optionalText('Description', 500),
+    description: optionalRichText('Description', 500),
     permissions: z.array(z.string()).max(PERMISSIONS.length).refine((ps) => ps.every(isPermission), 'Unknown permission'),
     fieldAccess: fieldAccess.default({}),
     recordScope: z.enum(['ALL', 'ASSIGNED']).default('ALL'),

@@ -4,9 +4,10 @@ import { allFeatures, BILLING_PERIOD_VALUES, cleanReminderDays, MAX_REMINDERS, P
 import { Api } from '../http/api';
 import { AppError } from '../http/errors';
 import { created, ok } from '../http/respond';
-import { idParams, optionalText, text, uuid } from '../lib/text';
+import { idParams, text, uuid } from '../lib/text';
 import { audit, platformActor, sameValue } from '../services/audit';
 import { expiredSql } from '../subscriptions/plans';
+import { optionalRichText } from '../lib/rich-html';
 
 /*
  * Subscription plans, kept by Super Admins: what each plan gives (limits, modules), what it costs, how long it lasts and
@@ -28,7 +29,7 @@ const features = z
 const planFields = z
   .object({
     name: text('Plan name', 60),
-    description: optionalText('Description', 1000),
+    description: optionalRichText('Description', 1000),
     price: z.number().min(0, 'Price cannot be negative').max(100_000_000).nullable().optional(),
     currency: z
       .string()

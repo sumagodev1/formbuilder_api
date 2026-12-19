@@ -17,6 +17,7 @@ import { storage } from '../services/storage';
 import { DEFAULT_STATUSES } from './applications';
 import { appearanceFields, FONTS } from '../forms/appearance';
 import { limitColumns, PLAN_JOIN } from '../subscriptions/plans';
+import { optionalRichText } from '../lib/rich-html';
 
 /*
  * Project settings (name, public path, time zone, default form, review statuses), branding (with inheritance: a form's
@@ -31,7 +32,7 @@ export const brandingSchema = z
     title: optionalText('Title', 150),
     headline: optionalText('Headline', 200),
     subheadline: optionalText('Sub-headline', 300),
-    description: optionalText('Description', 5000),
+    description: optionalRichText('Description', 5000),
     instructions: optionalText('Instructions', 5000),
     footer: optionalText('Footer', 1000),
     terms: optionalText('Terms', 10000),
@@ -73,7 +74,7 @@ api.patch(
     body: z
       .object({
         name: text('Name', 150).optional(),
-        description: optionalText('Description', 2000),
+        description: optionalRichText('Description', 2000),
         timezone: z.string().refine(isTimeZone, 'Unknown time zone').optional(),
         slug: projectSlug.optional(),
         statuses: z.array(z.string().trim().min(1).max(40)).min(1).max(20).refine((s) => new Set(s).size === s.length, 'Statuses must be unique').optional(),

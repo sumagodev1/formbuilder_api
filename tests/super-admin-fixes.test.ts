@@ -85,6 +85,32 @@ describe('Platform settings: support phone', () => {
   });
 });
 
+describe('Platform settings: console theme', () => {
+  it('is light until set, takes LIGHT or COLOURED only, and is public like the colours', async () => {
+    const root = await superAdmin();
+    expect(['LIGHT', 'COLOURED']).toContain((await call('get', '/public/platform')).body.data.consoleTheme);
+    expect((await call('put', '/platform/settings', root).send({ consoleTheme: 'DARK' })).status).toBe(422);
+    const coloured = await call('put', '/platform/settings', root).send({ consoleTheme: 'COLOURED', sidebarColor: '#0b1020' });
+    expect(coloured.status).toBe(200);
+    expect(coloured.body.data).toMatchObject({ consoleTheme: 'COLOURED', sidebarColor: '#0b1020' });
+    expect((await call('get', '/public/platform')).body.data.consoleTheme).toBe('COLOURED');
+    /* Other settings saved later keep it. */
+    expect((await call('put', '/platform/settings', root).send({ supportPhone: '' })).body.data.consoleTheme).toBe('COLOURED');
+    expect((await call('put', '/platform/settings', root).send({ consoleTheme: 'LIGHT' })).body.data.consoleTheme).toBe('LIGHT');
+  });
+
+  it('keeps the project workspace theme apart from the console theme', async () => {
+    const root = await superAdmin();
+    expect(['LIGHT', 'COLOURED']).toContain((await call('get', '/public/platform')).body.data.workspaceTheme);
+    expect((await call('put', '/platform/settings', root).send({ workspaceTheme: 'DARK' })).status).toBe(422);
+    const r = await call('put', '/platform/settings', root).send({ workspaceTheme: 'COLOURED', consoleTheme: 'LIGHT' });
+    expect(r.status).toBe(200);
+    expect(r.body.data).toMatchObject({ workspaceTheme: 'COLOURED', consoleTheme: 'LIGHT' });
+    expect((await call('get', '/public/platform')).body.data.workspaceTheme).toBe('COLOURED');
+    expect((await call('put', '/platform/settings', root).send({ workspaceTheme: 'LIGHT' })).body.data.workspaceTheme).toBe('LIGHT');
+  });
+});
+
 describe('Super Admin password change', () => {
   it('ends every session, this one too; the old password stops working, the new one works', async () => {
     const root = await superAdmin();

@@ -7,7 +7,7 @@ import { AppError } from '../http/errors';
 import { created, custom, ok } from '../http/respond';
 import { contains, offset, pageMeta } from '../lib/paging';
 import { FILE_FORMATS } from '../lib/table-file';
-import { hasControlChars, idParams, optionalText, text, uuid } from '../lib/text';
+import { hasControlChars, idParams, text, uuid } from '../lib/text';
 import { signFileLink } from '../lib/tokens';
 import { toCsv, toXlsx } from '../lib/xlsx';
 import {
@@ -25,6 +25,7 @@ import {
 import { identityOfApplication, linkPending, lockIdentity, normalMobile, pendingCount, refreshPerson } from '../people/identity';
 import { audit, platformActor } from '../services/audit';
 import { DEFAULT_STATUSES } from './applications';
+import { optionalRichText } from '../lib/rich-html';
 
 /*
  * People (Super Admin): every applicant of every project in one place. A person is linked to their submitted
@@ -587,7 +588,7 @@ const viewState = z
     columns: columnIds.optional(),
   })
   .strict();
-const viewBody = z.object({ name: text('Name', 80), description: optionalText('Description', 300), state: viewState }).strict();
+const viewBody = z.object({ name: text('Name', 80), description: optionalRichText('Description', 300), state: viewState }).strict();
 
 interface ViewRow {
   id: string;
