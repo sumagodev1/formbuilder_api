@@ -80,8 +80,10 @@ export interface StaffContext extends StaffUser {
   access: Access;
   /* The project's subscription plan (null: none, every module). */
   plan: ProjectPlan | null;
-  /* A Project Administrator whose admin role (given by the Super Admin) is narrower than Full access. */
+  /* A Project Administrator with an admin role of the Super Admin instead of the built-in Full access. */
   adminLimited: boolean;
+  /* What a Project Administrator's admin role (Full access included) leaves out; empty for everyone else. */
+  adminWithheld: ReadonlySet<string>;
 }
 
 export async function loadStaffUser(db: Db, claims: SessionClaims): Promise<StaffUser> {
@@ -156,31 +158,37 @@ export async function loadRoles(db: Db, membershipId: string, blocked: ReadonlyS
 /* The admin role of a membership's user (aliases m and u): whether they are a Project Administrator here, and what it allows. */
 const ADMIN_ROLE_COLUMNS = `u.admin_role_id,
   EXISTS (SELECT 1 FROM membership_roles mr JOIN roles r ON r.id = mr.role_id WHERE mr.membership_id = m.id AND r.system_key = 'project_admin') AS is_admin,
-  (SELECT array_agg(ap.permission_key) FROM admin_role_permissions ap WHERE ap.role_id = u.admin_role_id) AS admin_perms`;
+  (SELECT array_agg(ap.permission_key) FROM admin_role_permissions ap WHERE ap.role_id = u.admin_role_id) AS admin_perms,
+  (SELECT f.withheld FROM full_access_settings f) AS full_access_withheld`;
 interface AdminRoleRow {
   admin_role_id: string | null;
   is_admin: boolean;
   admin_perms: string[] | null;
+  /* What the Super Admin took out of the built-in Full access (null: nothing). */
+  full_access_withheld: string[] | null;
 }
 
 /*
- * What no role of a membership may grant: what the project's plan leaves out and, for a Project Administrator with an
- * admin role of the Super Admin, everything that role does not allow. The limit holds through every role of the
- * membership: a project role they made or were given cannot lift them above it.
+ * What no role of a membership may grant: what the project's plan leaves out and, for a Project Administrator, everything
+ * their admin role does not allow (`withheld`) — an admin role of the Super Admin, or Full access where it was narrowed.
+ * The limit holds through every role of the membership: a project role they made or were given cannot lift them above it.
  */
-function blockedFor(plan: ProjectPlan | null, row: AdminRoleRow): { blocked: Set<string>; limited: boolean } {
-  const ceiling = row.is_admin && row.admin_role_id ? new Set(row.admin_perms ?? []) : null;
-  return {
-    blocked: new Set([...(plan?.blocked ?? []), ...(ceiling ? [...PERMISSION_KEYS].filter((k) => !ceiling.has(k)) : [])]),
-    limited: ceiling !== null,
-  };
+function blockedFor(plan: ProjectPlan | null, row: AdminRoleRow): { blocked: Set<string>; limited: boolean; withheld: Set<string> } {
+  const limited = row.is_admin && row.admin_role_id !== null;
+  const allowed = new Set(row.admin_perms ?? []);
+  const withheld = new Set(!row.is_admin ? [] : limited ? [...PERMISSION_KEYS].filter((k) => !allowed.has(k)) : (row.full_access_withheld ?? []));
+  return { blocked: new Set([...(plan?.blocked ?? []), ...withheld]), limited, withheld };
 }
 
 /* A membership's authority now, outside a request (background jobs): the same rules as loadStaffContext. */
-export async function loadMemberAccess(db: Db, membershipId: string, plan: ProjectPlan | null): Promise<{ access: Access; adminLimited: boolean }> {
+export async function loadMemberAccess(
+  db: Db,
+  membershipId: string,
+  plan: ProjectPlan | null,
+): Promise<Pick<StaffContext, 'access' | 'adminLimited' | 'adminWithheld'>> {
   const row = await one<AdminRoleRow>(`SELECT ${ADMIN_ROLE_COLUMNS} FROM project_memberships m JOIN users u ON u.id = m.user_id WHERE m.id = $1`, [membershipId], db);
-  const { blocked, limited } = blockedFor(plan, row ?? { admin_role_id: null, is_admin: false, admin_perms: null });
-  return { access: new Access(await loadRoles(db, membershipId, blocked)), adminLimited: limited };
+  const { blocked, limited, withheld } = blockedFor(plan, row ?? { admin_role_id: null, is_admin: false, admin_perms: null, full_access_withheld: null });
+  return { access: new Access(await loadRoles(db, membershipId, blocked)), adminLimited: limited, adminWithheld: withheld };
 }
 
 /*
@@ -220,7 +228,7 @@ export async function loadStaffContext(db: Db, claims: SessionClaims, user: Staf
   /* An expired subscription (or expiry date) closes the workspace until a Super Admin renews it. */
   if (row.expired) throw AppError.forbidden(expiredMessage(row.plan_name, row.expires_at, row.timezone), 'PROJECT_INACTIVE');
   const plan = projectPlan(row);
-  const { blocked, limited } = blockedFor(plan, row);
+  const { blocked, limited, withheld } = blockedFor(plan, row);
   const roles = await loadRoles(db, row.membership_id, blocked);
   return {
     ...user,
@@ -229,6 +237,7 @@ export async function loadStaffContext(db: Db, claims: SessionClaims, user: Staf
     access: new Access(roles),
     plan,
     adminLimited: limited,
+    adminWithheld: withheld,
   };
 }
 

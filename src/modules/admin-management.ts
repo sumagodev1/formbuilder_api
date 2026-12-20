@@ -39,9 +39,13 @@ const api = adminManagementApi;
 const FULL_ACCESS = {
   id: null,
   name: 'Full access',
-  description: 'Every permission of the workspace, as every Project Administrator had before admin roles. Built in: it cannot be changed or deleted.',
+  description: 'Built in: every Project Administrator without another admin role has it. Its permissions can be changed; it cannot be renamed or deleted.',
   system: true,
 };
+
+/* The permissions a Super Admin took out of Full access (none: it is every permission). */
+const fullAccessWithheld = async (db: Db): Promise<string[]> =>
+  ((await one<{ withheld: string[] }>(`SELECT withheld FROM full_access_settings`, [], db))?.withheld ?? []).filter(isPermission);
 
 /* ------------------------------------------------------------------------------------------------- administrators */
 
@@ -498,15 +502,16 @@ api.get('/platform/admin-permissions', { auth: 'platform', summary: 'The permiss
   ok({ groups: PERMISSION_GROUPS, permissions: PERMISSIONS }),
 );
 
+const rolePermissions = z
+  .array(z.string())
+  .min(1, 'Choose at least one permission')
+  .max(PERMISSIONS.length)
+  .refine((ps) => ps.every(isPermission), 'Unknown permission');
 const roleBody = z
   .object({
     name: text('Role name', 80),
     description: optionalRichText('Description', 500),
-    permissions: z
-      .array(z.string())
-      .min(1, 'Choose at least one permission')
-      .max(PERMISSIONS.length)
-      .refine((ps) => ps.every(isPermission), 'Unknown permission'),
+    permissions: rolePermissions,
   })
   .strict();
 
@@ -537,7 +542,9 @@ api.get('/platform/admin-roles', { auth: 'platform', summary: 'Admin roles: the 
     db,
   );
   const full = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM users u WHERE u.admin_role_id IS NULL AND ${IS_PROJECT_ADMIN}`, [], db))!.n;
-  return ok([{ ...FULL_ACCESS, permissions: PERMISSIONS.map((p) => p.key), admins: full }, ...list.map((r) => ({ ...r, system: false }))]);
+  const withheld = await fullAccessWithheld(db);
+  const allowed = PERMISSIONS.map((p) => p.key).filter((k) => !withheld.includes(k));
+  return ok([{ ...FULL_ACCESS, permissions: allowed, withheld, admins: full }, ...list.map((r) => ({ ...r, system: false }))]);
 });
 
 api.post('/platform/admin-roles', { auth: 'platform', summary: 'Create an admin role', status: 201, body: roleBody }, async ({ db, admin, body, req }) => {
@@ -547,6 +554,29 @@ api.post('/platform/admin-roles', { auth: 'platform', summary: 'Create an admin 
   await audit(db, req, { projectId: null, action: 'admin_role.created', resource: 'admin_role', resourceId: r!.id, actor: platformActor(admin), details: { name: body.name, permissions: [...new Set(body.permissions)] } });
   return created({ id: r!.id }, 'Admin role created');
 });
+
+/* Before /:id, which would take "full" for a malformed id. */
+api.put(
+  '/platform/admin-roles/full',
+  {
+    auth: 'platform',
+    summary: 'Change what the built-in Full access allows (effective at once for every administrator without another admin role)',
+    body: z.object({ permissions: rolePermissions }).strict(),
+  },
+  async ({ db, admin, body, req }) => {
+    /* One change at a time, so that the record says what this one added and removed. */
+    await db.query(`INSERT INTO full_access_settings (id) VALUES (true) ON CONFLICT (id) DO NOTHING`);
+    await db.query(`SELECT id FROM full_access_settings FOR UPDATE`);
+    const before = await fullAccessWithheld(db);
+    const withheld = PERMISSIONS.map((p) => p.key).filter((k) => !body.permissions.includes(k));
+    const added = before.filter((k) => !withheld.includes(k));
+    const removed = withheld.filter((k) => !before.includes(k));
+    if (!added.length && !removed.length) return ok(null, 'Nothing changed');
+    await db.query(`UPDATE full_access_settings SET withheld = $1, updated_by = $2, updated_at = now()`, [withheld, admin.id]);
+    await audit(db, req, { projectId: null, action: 'admin_role.updated', resource: 'admin_role', resourceId: null, actor: platformActor(admin), details: { name: FULL_ACCESS.name, added, removed } });
+    return ok(null, 'Full access saved');
+  },
+);
 
 api.put('/platform/admin-roles/:id', { auth: 'platform', summary: 'Change an admin role (effective at once for every administrator who has it)', params: idParams, body: roleBody }, async ({ db, admin, params, body, req }) => {
   const r = await roleRow(db, params.id);

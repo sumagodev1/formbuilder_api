@@ -198,6 +198,91 @@ describe('Admin roles (the Super Admin limits what a Project Administrator can d
   });
 });
 
+describe('Full access (the built-in admin role) can be changed', () => {
+  const MASTERS = ['masters.view', 'masters.create', 'masters.edit', 'masters.delete'];
+  const roleList = async (root: string) => (await call('get', '/platform/admin-roles', root)).body.data as { id: string | null; permissions: string[]; withheld?: string[] }[];
+
+  it('takes permissions from every administrator with Full access at once, and gives them back', async () => {
+    const root = await superAdmin();
+    const a = await createProject(root);
+    const b = await createProject(root);
+    /* A member who is no administrator, and an administrator with an admin role of their own: neither has Full access. */
+    const member = await memberWith(a, ['masters.view']);
+    const other = await call('post', '/platform/admin-roles', root).send({ name: unique('Masters '), permissions: ['masters.view'] });
+    const bId = (await call('get', `/platform/project-admins?search=${encodeURIComponent(b.adminEmail)}`, root)).body.data[0].id as string;
+    await call('patch', `/platform/project-admins/${bId}`, root).send({ roleId: other.body.data.id });
+
+    const full = (await roleList(root))[0]!;
+    expect(full).toMatchObject({ id: null, name: 'Full access', system: true, withheld: [] });
+    const all = full.permissions;
+    onTestFinished(async () => {
+      await pool.query('DELETE FROM full_access_settings');
+    });
+
+    const put = (permissions: string[], token = root) => call('put', '/platform/admin-roles/full', token).send({ permissions });
+    expect((await put([])).status).toBe(422);
+    expect((await put(['forms.fly'])).status).toBe(422);
+    expect((await put(all, a.token)).status).toBe(401);
+    expect((await call('put', '/platform/admin-roles/full', root).send({ name: 'Mine', permissions: all })).status).toBe(422);
+    expect((await put(all)).body.message).toBe('Nothing changed');
+    expect((await call('get', '/manage/masters', a.token)).status).toBe(200);
+
+    expect((await put(all.filter((k) => !MASTERS.includes(k)))).status).toBe(200);
+    const now = (await roleList(root))[0]!;
+    expect(now.withheld).toEqual(MASTERS);
+    expect(now.permissions).toHaveLength(all.length - 4);
+
+    /* The session already open, and an administrator created afterwards. */
+    expect((await call('get', '/manage/masters', a.token)).status).toBe(403);
+    expect((await call('get', '/manage/forms', a.token)).status).toBe(200);
+    const ctx = await call('get', '/manage/context', a.token);
+    expect(ctx.body.data).toMatchObject({ isProjectAdmin: true, adminLimited: false, adminWithheld: MASTERS });
+    expect(ctx.body.data.permissions).not.toContain('masters.view');
+    const c = await createProject(root);
+    expect((await call('get', '/manage/masters', c.token)).status).toBe(403);
+    /* Those without Full access keep what their roles give. */
+    expect((await call('get', '/manage/masters', member.token)).status).toBe(200);
+    expect((await call('get', '/manage/masters', b.token)).status).toBe(200);
+
+    expect((await put(all)).status).toBe(200);
+    expect((await call('get', '/manage/masters', a.token)).status).toBe(200);
+    expect((await call('get', '/manage/context', a.token)).body.data.adminWithheld).toEqual([]);
+
+    const log = (await call('get', '/platform/security-log?kind=roles', root)).body.data as { action: string; details: { name: string; added: string[]; removed: string[] } }[];
+    const mine = log.filter((e) => e.action === 'admin_role.updated' && e.details.name === 'Full access').map((e) => e.details);
+    expect(mine).toEqual([
+      { name: 'Full access', added: MASTERS, removed: [] },
+      { name: 'Full access', added: [], removed: MASTERS },
+    ]);
+  });
+
+  it('cannot be got around: what was taken out cannot be granted, while administrators still manage each other', async () => {
+    const root = await superAdmin();
+    const p = await createProject(root);
+    const member = await memberWith(p, ['forms.view']);
+    const lists = await call('post', '/manage/roles', p.token).send({ name: unique('Lists '), permissions: ['masters.view'], fieldAccess: {}, recordScope: 'ALL' });
+    expect(lists.status).toBe(201);
+    const all = (await roleList(root))[0]!.permissions;
+    onTestFinished(async () => {
+      await pool.query('DELETE FROM full_access_settings');
+    });
+    expect((await call('put', '/platform/admin-roles/full', root).send({ permissions: all.filter((k) => !MASTERS.includes(k)) })).status).toBe(200);
+
+    const role = (permissions: string[]) => call('post', '/manage/roles', p.token).send({ name: unique('R '), permissions, fieldAccess: {}, recordScope: 'ALL' });
+    expect((await role(['forms.view', 'masters.edit'])).status).toBe(403);
+    expect((await role(['forms.view', 'forms.edit'])).status).toBe(201);
+    /* Nor through a role that has it already. */
+    expect((await call('patch', `/manage/members/${member.membershipId}`, p.token).send({ roleIds: [lists.body.data.id] })).status).toBe(403);
+    expect((await call('post', '/manage/members', p.token).send({ name: 'Second Self', email: `${unique('two')}@example.test`, mode: 'invite', roleIds: [lists.body.data.id] })).status).toBe(403);
+
+    /* Making someone a Project Administrator stays possible: they get the same limits. */
+    const admin = ((await call('get', '/manage/roles', p.token)).body.data as { id: string; system_key: string | null }[]).find((r) => r.system_key === 'project_admin')!;
+    expect((await call('patch', `/manage/members/${member.membershipId}`, p.token).send({ roleIds: [admin.id, member.roleId] })).status).toBe(200);
+    expect((await call('get', '/manage/settings', member.token)).status).toBe(200);
+    expect((await call('get', '/manage/masters', member.token)).status).toBe(403);
+  });
+});
+
 describe('Project Admin accounts', () => {
   it('creates an administrator of several projects with a role; lists, filters and pages them', async () => {
     const root = await superAdmin();

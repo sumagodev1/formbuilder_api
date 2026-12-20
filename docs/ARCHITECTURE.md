@@ -86,6 +86,11 @@ outside it are blocked like a plan's (`blockedFor` in `src/http/auth.ts`), in th
 background export worker alike. A limited administrator is treated like an ordinary member for escalation: they cannot
 grant the Project Administrator role or permissions they lack. Nobody can change their own project roles.
 
+*Full access* itself can be narrowed (`PUT /platform/admin-roles/full`), for every administrator without another admin role
+at once, new ones included. `full_access_settings` keeps the permissions it **leaves out** (no row = none), so actions added
+to the catalogue later belong to it by themselves. These administrators still make and manage other Project Administrators
+(who get the same limits), but cannot grant what was taken out. It cannot be renamed or deleted.
+
 ### Dynamic RBAC
 
 - Permission catalogue (`src/rbac/permissions.ts`, seeded into `permissions`): 42 actions in four groups (project management,

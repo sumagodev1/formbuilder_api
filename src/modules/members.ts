@@ -22,8 +22,8 @@ import { optionalRichText } from '../lib/rich-html';
  * roles (every query runs in the project's tenant transaction). Safeguards:
  *  - no privilege escalation: a member who is not a Project Administrator with full access (a Project Administrator
  *    with an admin role of the Super Admin included) can only create, change or assign roles whose permissions they
- *    hold themselves, never the Project Administrator role, and cannot act on a Project Administrator; nobody changes
- *    their own roles;
+ *    hold themselves, never the Project Administrator role, and cannot act on a Project Administrator; one with full
+ *    access cannot grant what the Super Admin took out of Full access; nobody changes their own roles;
  *  - a Project Administrator's account (password, two-factor authentication) is the Super Admin's to manage;
  *  - the last active Project Administrator cannot be removed, deactivated or lose the role;
  *  - an assigned role cannot be deleted; a member with active assignments cannot be removed (deactivate instead).
@@ -46,16 +46,23 @@ async function rolesOfProject(db: Db, ids: string[]) {
 /* A Project Administrator whom no admin role of the Super Admin limits: may give any role and act on other administrators. */
 const fullAdmin = (staff: StaffContext) => staff.access.isProjectAdmin && !staff.adminLimited;
 
+/*
+ * Which of these permissions the member may not give. With Full access only what the Super Admin took out of it (what the
+ * project's plan leaves out may be given: it grants nothing until the plan has it); otherwise whatever they lack.
+ */
+const notTheirs = (staff: StaffContext, permissions: string[]) => permissions.filter((p) => (fullAdmin(staff) ? staff.adminWithheld.has(p) : !staff.access.can(p)));
+
 /* The roles may be given by this member: they exist in this project and grant nothing the member does not have. */
 async function assertAssignable(db: Db, staff: StaffContext, ids: string[]) {
   const found = await rolesOfProject(db, ids);
   if (found.length !== new Set(ids).size) throw AppError.validation([{ field: 'body.roleIds', message: 'Unknown role' }]);
-  if (fullAdmin(staff)) return found;
   for (const r of found) {
-    if (r.system_key === 'project_admin')
+    if (r.system_key === 'project_admin') {
+      /* Another administrator with full access has the same limits as this one. */
+      if (fullAdmin(staff)) continue;
       throw AppError.forbidden(staff.access.isProjectAdmin ? 'Only a Project Administrator with full access can make someone a Project Administrator.' : 'Only a Project Administrator can make someone a Project Administrator.');
-    const extra = r.perms.filter((p) => !staff.access.can(p));
-    if (extra.length) throw AppError.forbidden(`You cannot give the role "${r.name}": it has permissions you do not have.`);
+    }
+    if (notTheirs(staff, r.perms).length) throw AppError.forbidden(`You cannot give the role "${r.name}": it has permissions you do not have.`);
   }
   return found;
 }
@@ -357,8 +364,7 @@ async function assertForms(db: Db, ids: string[] | null) {
 }
 
 function assertGrantable(staff: StaffContext, permissions: string[]) {
-  if (fullAdmin(staff)) return;
-  const extra = permissions.filter((p) => !staff.access.can(p));
+  const extra = notTheirs(staff, permissions);
   if (extra.length) throw AppError.forbidden(`You cannot grant permissions you do not have: ${extra.join(', ')}`);
 }
 

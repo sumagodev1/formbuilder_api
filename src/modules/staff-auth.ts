@@ -521,6 +521,8 @@ api.get('/manage/context', { auth: 'staff', allowPasswordChange: true, summary: 
     isProjectAdmin: staff.access.isProjectAdmin,
     /* A Project Administrator limited by an admin role of the Super Admin (cannot make others Project Administrators). */
     adminLimited: staff.adminLimited,
+    /* What their admin role leaves out: they cannot grant it to others either. */
+    adminWithheld: [...staff.adminWithheld],
     assignedOnly: staff.access.assignedOnly,
     /* The subscription plan (null: none, every module): the workspace hides what the plan leaves out. */
     plan: staff.plan ? { id: staff.plan.id, name: staff.plan.name, features: staff.plan.features } : null,
