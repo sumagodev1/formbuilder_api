@@ -12,8 +12,8 @@ import { isTimeZone, utcToZoned, zonedToUtc } from '../lib/dates';
 import { listQuery, offset, pageMeta, contains } from '../lib/paging';
 import { hashPassword, passwordMatches, passwordSchema } from '../lib/passwords';
 import { optionalRichText } from '../lib/rich-html';
-import { projectSlug, suggestSlug } from '../lib/slug';
-import { color, email, idParams, localTime, optionalPhone, optionalText, personName, text, uuid } from '../lib/text';
+import { projectSlug, RESERVED_SLUGS, suggestSlug } from '../lib/slug';
+import { color, email, enteredPassword, idParams, localTime, optionalPhone, optionalText, personName, text, uuid } from '../lib/text';
 import { signToken } from '../lib/tokens';
 import { audit, platformActor, sameValue } from '../services/audit';
 import { sendMail, systemMail } from '../services/mailer';
@@ -98,7 +98,7 @@ const WRONG = 'Incorrect email or password.';
 
 api.post(
   '/platform/auth/login',
-  { auth: 'public', limited: true, summary: 'Super Admin sign-in', body: z.object({ email, password: z.string().min(1).max(200) }).strict() },
+  { auth: 'public', limited: true, summary: 'Super Admin sign-in', body: z.object({ email, password: enteredPassword() }).strict() },
   async ({ req, body }) => {
     /* A failed attempt is counted and recorded in a transaction of its own, which commits before the refusal. */
     const result = await withSystem(async (sys) => {
@@ -144,7 +144,7 @@ api.get('/platform/auth/me', { auth: 'platform', summary: 'The signed-in Super A
 
 api.post(
   '/platform/auth/password',
-  { auth: 'platform', limited: true, summary: 'Change own password', body: z.object({ currentPassword: z.string().min(1).max(200), newPassword: passwordSchema }).strict() },
+  { auth: 'platform', limited: true, summary: 'Change own password', body: z.object({ currentPassword: enteredPassword('Current password'), newPassword: passwordSchema }).strict() },
   async ({ db, admin, body, req }) => {
     const row = await one<{ password_hash: string }>(`SELECT password_hash FROM platform_admins WHERE id = $1`, [admin.id], db);
     if (!(await passwordMatches(body.currentPassword, row?.password_hash))) throw AppError.validation([{ field: 'body.currentPassword', message: 'Current password is not correct' }]);
@@ -222,16 +222,21 @@ const projectBody = z
   })
   .strict();
 
-api.get('/platform/slug-suggestion', { auth: 'platform', summary: 'Suggest a public path from a name', query: z.object({ name: z.string().max(150) }) }, async ({ db, query }) => {
-  const base = suggestSlug(query.name);
+/* A path from a name that can be used as it is: neither reserved for the platform ("support" → "support-2") nor taken. */
+async function freeSlug(db: Db, name: string): Promise<string> {
+  const base = suggestSlug(name);
   let slug = base;
   for (let i = 2; i < 50; i++) {
-    const taken = await one(`SELECT 1 FROM project_slugs WHERE slug = $1`, [slug], db);
+    const taken = RESERVED_SLUGS.has(slug) || (await one(`SELECT 1 FROM project_slugs WHERE slug = $1`, [slug], db));
     if (!taken) break;
     slug = `${base.slice(0, 56)}-${i}`;
   }
-  return ok({ slug });
-});
+  return slug;
+}
+
+api.get('/platform/slug-suggestion', { auth: 'platform', summary: 'Suggest a public path from a name', query: z.object({ name: z.string().max(150) }) }, async ({ db, query }) =>
+  ok({ slug: await freeSlug(db, query.name) }),
+);
 
 /*
  * The status of a project as the console shows it, exactly one each. Inactive and archived are set by a Super Admin and
@@ -289,7 +294,8 @@ api.get('/platform/projects', { auth: 'platform', summary: 'Projects with their 
 });
 
 api.post('/platform/projects', { auth: 'platform', summary: 'Create a project with its first administrator', body: projectBody, status: 201 }, async ({ db, admin, body, req }) => {
-  const slug = body.slug ?? suggestSlug(body.name);
+  /* A path typed by the Super Admin is used as it is (refused when taken); without one, a free one is chosen. */
+  const slug = body.slug ?? (await freeSlug(db, body.name));
   const plan = body.planId ? await choosablePlan(db, body.planId) : null;
   let expiresAt = requestedExpiry(body, body.timezone);
   if (expiresAt === undefined && plan) expiresAt = planEnd(plan.duration_days);

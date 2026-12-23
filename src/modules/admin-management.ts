@@ -18,7 +18,7 @@ import {
 } from '../identity/security';
 import { contains, listQuery, offset, pageMeta } from '../lib/paging';
 import { hashPassword, passwordMatches, passwordSchema } from '../lib/passwords';
-import { email, idParams, optionalText, personName, text, uuid } from '../lib/text';
+import { email, enteredPassword, idParams, optionalText, personName, text, uuid } from '../lib/text';
 import { MFA_TICKET_MINUTES } from '../lib/tokens';
 import { deviceOf } from '../lib/user-agent';
 import { isPermission, PERMISSION_GROUPS, PERMISSIONS } from '../rbac/permissions';
@@ -447,7 +447,7 @@ api.post(
     auth: 'platform',
     summary: "Reset a Project Administrator's two-factor authentication (confirmed with your own password)",
     params: idParams,
-    body: z.object({ password: z.string().min(1).max(200) }).strict(),
+    body: z.object({ password: enteredPassword() }).strict(),
   },
   async ({ db, admin, params, body, req }) => {
     const mine = await one<{ password_hash: string }>(`SELECT password_hash FROM platform_admins WHERE id = $1`, [admin.id], db);

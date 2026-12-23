@@ -22,7 +22,7 @@ import { readUpload, singleFile, uploadedFile } from '../http/upload';
 import { DEFAULT_FILE_KINDS, detectFileType, IMAGE_KINDS } from '../lib/file-type';
 import { utcToZoned } from '../lib/dates';
 import { hashPassword, passwordMatches, passwordSchema } from '../lib/passwords';
-import { email, MOBILE_RE, normaliseMobile, text, uuid } from '../lib/text';
+import { email, enteredPassword, MOBILE_RE, normaliseMobile, text, uuid } from '../lib/text';
 import { hashOneTime, hashOtp, newOneTimeToken, otpMatches, randomOtp, signFileLink, signToken } from '../lib/tokens';
 import { formLink, notify, securityMail } from '../notifications/service';
 import { linkSubmitted } from '../people/identity';
@@ -271,7 +271,7 @@ api.post(
     limited: true,
     summary: 'Candidate sign-in with e-mail and password',
     params: formParams,
-    body: z.object({ email, password: z.string().min(1).max(200) }).strict(),
+    body: z.object({ email, password: enteredPassword() }).strict(),
   },
   async ({ db, target, body }) => {
     const l = await load(db, target);

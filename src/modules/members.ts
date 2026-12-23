@@ -9,7 +9,7 @@ import { activeAdminCount, addMember, checkUserLimit, issueUserToken, membersOf,
 import { clearMfa, endProjectSessions, isProjectAdmin, SESSION_END } from '../identity/security';
 import { listQuery, offset, pageMeta, contains } from '../lib/paging';
 import { passwordMatches, passwordSchema } from '../lib/passwords';
-import { email, idParams, text, uuid } from '../lib/text';
+import { email, enteredPassword, idParams, text, uuid } from '../lib/text';
 import { deviceOf } from '../lib/user-agent';
 import { withSystem } from '../db/pool';
 import { FIELD_LEVELS, isPermission, PERMISSIONS } from '../rbac/permissions';
@@ -269,7 +269,7 @@ api.post(
     permission: 'users.two_factor',
     summary: "Reset a member's two-factor authentication (your password confirms it)",
     params: idParams,
-    body: z.object({ password: z.string().min(1).max(200) }).strict(),
+    body: z.object({ password: enteredPassword() }).strict(),
   },
   async ({ db, staff, params, body, req }) => {
     const m = await securityTarget(db, staff, params.id);

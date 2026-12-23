@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { withSystem } from '../src/db/pool';
 import { utcToZoned } from '../src/lib/dates';
-import { call, createProject, lastLink, PASSWORD, staffToken, superAdmin, unique, useDatabase } from './helpers/setup';
+import { BASIC_FIELDS, call, createProject, lastLink, PASSWORD, publishedForm, schemaOf, staffToken, superAdmin, unique, useDatabase } from './helpers/setup';
 
 useDatabase();
 
@@ -229,5 +229,44 @@ describe('Accepting an invitation', () => {
     const second = lastLink(email);
     await withSystem((db) => db.query(`UPDATE user_tokens SET expires_at = now() - interval '1 minute' WHERE used_at IS NULL AND user_id = $1`, [added.body.data.userId]));
     expect((await call('post', '/manage/auth/invitation').send({ token: second })).status).toBe(400);
+  });
+});
+
+describe('Sign-in and confirmations: an empty password', () => {
+  it('is "Password is required" or "Current password is required", in words people understand', async () => {
+    const root = await superAdmin();
+    const p = await createProject(root);
+    for (const path of ['/platform/auth/login', '/manage/auth/login']) {
+      const empty = await call('post', path).send({ email: 'someone@example.test', password: '' });
+      expect(empty.status).toBe(422);
+      expect(errorsOf(empty.body)['body.password']).toEqual(['Password is required']);
+      const missing = await call('post', path).send({ email: 'someone@example.test' });
+      expect(errorsOf(missing.body)['body.password']).toEqual(['Password is required']);
+    }
+    const form = await publishedForm(p, schemaOf(BASIC_FIELDS), {}, { authMode: 'ACCOUNT' });
+    const candidate = await call('post', `/public/p/${p.slug}/${form.slug}/auth/login`).send({ email: 'someone@example.test', password: '' });
+    expect(errorsOf(candidate.body)['body.password']).toEqual(['Password is required']);
+
+    const staff = await call('post', '/manage/auth/password', p.token).send({ currentPassword: '', newPassword: 'Another2026x' });
+    expect(errorsOf(staff.body)['body.currentPassword']).toEqual(['Current password is required']);
+    const platform = await call('post', '/platform/auth/password', root).send({ currentPassword: '', newPassword: 'Another2026x' });
+    expect(errorsOf(platform.body)['body.currentPassword']).toEqual(['Current password is required']);
+  });
+});
+
+describe('Public path suggestions', () => {
+  it('never suggest a reserved path; a project created without a path gets a free one', async () => {
+    const root = await superAdmin();
+    for (const name of ['Support', 'Manage', 'Help']) {
+      const r = await call('get', `/platform/slug-suggestion?name=${name}`, root);
+      expect(r.body.data.slug).toBe(`${name.toLowerCase()}-2`);
+    }
+    const created = await call('post', '/platform/projects', root).send(newProject({ name: 'Help' }));
+    expect(created.status).toBe(201);
+    expect(created.body.data.slug).toBe('help-2');
+    /* A path the Super Admin typed is used as typed: a reserved one is refused, in the rule's words. */
+    const typed = await call('post', '/platform/projects', root).send(newProject({ slug: 'Help' }));
+    expect(typed.status).toBe(422);
+    expect(errorsOf(typed.body)['body.slug']).toEqual(['Public path: this path is reserved']);
   });
 });

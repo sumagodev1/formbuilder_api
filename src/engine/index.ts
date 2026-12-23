@@ -8,3 +8,4 @@ export * from './rich';
 export * from './website';
 export * from './filters';
 export * from './plans';
+export * from './slugs';

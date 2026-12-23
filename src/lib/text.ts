@@ -23,6 +23,13 @@ export const content = (label: string, max: number, min = 0) =>
     .refine((v) => !hasControlChars(v), `${label} contains characters that cannot be saved`)
     .transform((v) => v.normalize('NFC'));
 
+/*
+ * A password typed to sign in or to confirm an action: as typed (never trimmed), only "required" when empty. Its strength
+ * is not checked here: that is passwordSchema, for a new password.
+ */
+export const enteredPassword = (label = 'Password') =>
+  z.string(required(label)).min(1, `${label} is required`).max(200, `${label} must be at most 200 characters`);
+
 /* Trimmed, non-empty text up to `max` characters. */
 export const text = (label: string, max: number) => content(label, max, 1);
 

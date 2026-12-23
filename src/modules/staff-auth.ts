@@ -8,7 +8,7 @@ import { ok } from '../http/respond';
 import { checkSecondFactor, clearMfa, endUserSessions, issueRecoveryCodes, mfaRequiredFor, recoveryCodesLeft, SESSION_END } from '../identity/security';
 import { issueUserToken, resetUrl } from '../identity/users';
 import { hashPassword, passwordMatches, passwordSchema } from '../lib/passwords';
-import { email, text, uuid } from '../lib/text';
+import { email, enteredPassword, text, uuid } from '../lib/text';
 import { hashOneTime, readMfaTicket, signMfaTicket, signToken } from '../lib/tokens';
 import { matchTotp, newTotpSecret, openSecret, otpauthUrl, sealSecret, toBase32 } from '../lib/totp';
 import { audit, staffActor } from '../services/audit';
@@ -94,7 +94,7 @@ const refuse = (r: Refusal, field = 'body.code') =>
  */
 api.post(
   '/manage/auth/login',
-  { auth: 'public', limited: true, summary: 'Staff sign-in (all projects)', body: z.object({ email, password: z.string().min(1).max(200) }).strict() },
+  { auth: 'public', limited: true, summary: 'Staff sign-in (all projects)', body: z.object({ email, password: enteredPassword() }).strict() },
   async ({ req, body }) => {
     const result = await withSystem(async (db): Promise<Refusal | MfaStep | Session> => {
       const u = await one<SigningIn & { password_hash: string | null; status: string; locked: boolean; admin_lock: boolean; mfa_enabled: boolean }>(
@@ -297,7 +297,7 @@ api.post(
     auth: 'staff-identity',
     limited: true,
     summary: 'Turn own two-factor authentication off (password and a code; not when the platform requires it)',
-    body: z.object({ password: z.string().min(1).max(200), code: codeBody }).strict(),
+    body: z.object({ password: enteredPassword(), code: codeBody }).strict(),
   },
   async ({ db, user, body, req }) => {
     if (await mfaRequiredFor(db, user.id))
@@ -315,7 +315,7 @@ api.post(
 
 api.post(
   '/manage/auth/mfa/recovery-codes',
-  { auth: 'staff-identity', limited: true, summary: 'New recovery codes (the old ones stop working)', body: z.object({ password: z.string().min(1).max(200) }).strict() },
+  { auth: 'staff-identity', limited: true, summary: 'New recovery codes (the old ones stop working)', body: z.object({ password: enteredPassword() }).strict() },
   async ({ db, user, body, req }) => {
     const u = (await mfaUser(db, user.id))!;
     if (!u.mfa_enabled) throw AppError.conflict('Two-factor authentication is not on.');
@@ -370,7 +370,7 @@ api.post(
     auth: 'staff-identity',
     limited: true,
     summary: 'Change own password (also a temporary one)',
-    body: z.object({ currentPassword: z.string().min(1).max(200), newPassword: passwordSchema }).strict(),
+    body: z.object({ currentPassword: enteredPassword('Current password'), newPassword: passwordSchema }).strict(),
   },
   async ({ db, user, body, req }) => {
     const row = await one<{ password_hash: string | null }>(`SELECT password_hash FROM users WHERE id = $1`, [user.id], db);
